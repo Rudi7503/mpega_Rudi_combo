@@ -51,6 +51,7 @@ def main():
             ("MP3 (test_mp3.mp3)", "RAM:test_mp3.mp3"),
             ("AAC (sample12.aac)", "RAM:sample12.aac"),
             ("Opus (bench_test.opus)", "RAM:bench_test.opus"),
+            ("Opus Seek 20000ms (bench_test.opus)", "RAM:bench_test.opus 20000"),
         ]:
             print(f"\n=== Testing {label} ===", flush=True)
             out = amiga("shell", f"RAM:mpega_test_client RAM:mpega.library {rpath}", timeout=120)

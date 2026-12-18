@@ -81,6 +81,8 @@ typedef struct {
     OpusDecoder  *opus_dec;
     uint16_t      opus_preskip;
     uint32_t      opus_skip_rem;
+    LONG          opus_data_start;
+    uint64_t      opus_total_granule;
     uint8_t       ogg_seg_tbl[255];
     int           ogg_seg_cnt;
     int           ogg_seg_idx;
@@ -285,6 +287,39 @@ static void skip_id3v2(InternalStream *ist)
     }
 }
 
+static uint64_t read_le64(const uint8_t *p)
+{
+    uint32_t lo = (uint32_t)p[0] | ((uint32_t)p[1] << 8) | ((uint32_t)p[2] << 16) | ((uint32_t)p[3] << 24);
+    uint32_t hi = (uint32_t)p[4] | ((uint32_t)p[5] << 8) | ((uint32_t)p[6] << 16) | ((uint32_t)p[7] << 24);
+    return ((uint64_t)hi << 32) | (uint64_t)lo;
+}
+
+static int ogg_scan_page_from(InternalStream *ist, LONG pos, LONG *out_pos, uint64_t *out_g, int want_last)
+{
+    if (stream_seek_raw(ist, pos) != 0) return 0;
+    ist->file_pos = pos;
+    ist->in_pos = 0;
+    ist->in_len = 0;
+    ist->eof = 0;
+    if (!ensure_in_buf(ist, 27)) return 0;
+    int avail = ist->in_len;
+    int found = 0;
+    int i;
+    for (i = 0; i + 27 <= avail; i++) {
+        const uint8_t *h = ist->in_buf + i;
+        if (h[0] == 'O' && h[1] == 'g' && h[2] == 'g' && h[3] == 'S' && h[4] == 0) {
+            uint64_t g = read_le64(h + 6);
+            if (g == 0xFFFFFFFFFFFFFFFFULL) continue;
+            if (!want_last && (h[5] & 0x01) != 0) continue;
+            *out_pos = pos + i;
+            *out_g = g;
+            found = 1;
+            if (!want_last) return 1;
+        }
+    }
+    return found;
+}
+
 /* ---- Streaming Ogg-Opus reader ---- */
 static int ogg_next_packet(InternalStream *ist, uint8_t *out_pkt, int *out_len)
 {
@@ -482,12 +517,32 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
             LIB_MPEGA_close(pb, &ist->pub);
             return NULL;
         }
+        ist->opus_data_start = ist->file_pos - (ist->in_len - ist->in_pos);
 
         int err = 0;
         ist->opus_dec = opus_decoder_create(48000, 2, &err);
         if (!ist->opus_dec || err != OPUS_OK) {
             LIB_MPEGA_close(pb, &ist->pub);
             return NULL;
+        }
+
+        ULONG opus_ms_dur = (ist->stream_size > 0) ? (ULONG)((uint32_t)ist->stream_size * 8UL / 128UL) : 0UL;
+        if (ist->stream_size > ist->opus_data_start + 64) {
+            LONG tail_pos = ist->stream_size - 8192;
+            if (tail_pos < ist->opus_data_start) tail_pos = ist->opus_data_start;
+            LONG lp = 0;
+            uint64_t lg = 0;
+            if (ogg_scan_page_from(ist, tail_pos, &lp, &lg, 1) && lg > ist->opus_preskip) {
+                ist->opus_total_granule = lg;
+                opus_ms_dur = (ULONG)((lg - (uint64_t)ist->opus_preskip) / 48ULL);
+            }
+            stream_seek_raw(ist, ist->opus_data_start);
+            ist->file_pos = ist->opus_data_start;
+            ist->in_pos = 0;
+            ist->in_len = 0;
+            ist->eof = 0;
+            ist->ogg_seg_cnt = 0;
+            ist->ogg_seg_idx = 0;
         }
 
         ist->fmt               = FMT_OPUS;
@@ -498,7 +553,7 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
         ist->pub.bitrate       = 128;
         ist->pub.frequency     = 48000;
         ist->pub.channels      = (WORD)ch;
-        ist->pub.ms_duration   = (ist->stream_size > 0) ? (ULONG)((uint32_t)ist->stream_size * 8UL / 128UL) : 0UL;
+        ist->pub.ms_duration   = opus_ms_dur;
         ist->pub.dec_channels  = (ist->force_mono || ch == 1) ? 1 : 2;
         ist->pub.dec_quality   = 2;
         ist->pub.dec_frequency = 48000;
@@ -808,7 +863,70 @@ LONG LIB_MPEGA_seek(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms), 
     (void)pb;
     if (!ms) return MPEGA_ERR_BADVALUE;
     InternalStream *ist = (InternalStream *)ms;
-    if (ist->fmt == FMT_OPUS) return MPEGA_ERR_NONE;
+    if (ist->fmt == FMT_OPUS) {
+        if (ms_time_position == 0 || ist->stream_size <= ist->opus_data_start) {
+            if (stream_seek_raw(ist, ist->opus_data_start) != 0) return MPEGA_ERR_EOF;
+            ist->file_pos = ist->opus_data_start;
+            ist->in_pos = 0;
+            ist->in_len = 0;
+            ist->eof = 0;
+            ist->ogg_seg_cnt = 0;
+            ist->ogg_seg_idx = 0;
+            ist->opus_ring_pos = 0;
+            ist->opus_ring_len = 0;
+            ist->opus_skip_rem = ist->opus_preskip;
+            opus_decoder_ctl(ist->opus_dec, OPUS_RESET_STATE);
+            ist->samples_played = 0;
+            return MPEGA_ERR_NONE;
+        }
+        uint64_t target_g = (uint64_t)ms_time_position * 48ULL + (uint64_t)ist->opus_preskip;
+        uint64_t preroll_g = (target_g > 3840ULL + (uint64_t)ist->opus_preskip)
+                           ? (target_g - 3840ULL) : (uint64_t)ist->opus_preskip;
+        LONG lo = ist->opus_data_start;
+        LONG hi = ist->stream_size;
+        LONG best_pos = ist->opus_data_start;
+        int iter;
+        for (iter = 0; iter < 10 && hi - lo > 4096; iter++) {
+            LONG mid = lo + ((hi - lo) >> 1);
+            if (iter == 0 && ist->pub.ms_duration > 0 && ms_time_position < ist->pub.ms_duration) {
+                LONG span = hi - lo;
+                LONG est = lo + (LONG)((uint64_t)span * (uint64_t)ms_time_position / (uint64_t)ist->pub.ms_duration) - 8192;
+                if (est > lo && est < hi) mid = est;
+            }
+            LONG pg_pos = 0;
+            uint64_t pg_g = 0;
+            if (!ogg_scan_page_from(ist, mid, &pg_pos, &pg_g, 0)) {
+                hi = mid;
+                continue;
+            }
+            if (pg_g <= preroll_g) {
+                best_pos = pg_pos;
+                lo = pg_pos + 27;
+            } else {
+                hi = mid;
+            }
+        }
+        if (stream_seek_raw(ist, best_pos) != 0) return MPEGA_ERR_EOF;
+        ist->file_pos = best_pos;
+        ist->in_pos = 0;
+        ist->in_len = 0;
+        ist->eof = 0;
+        ist->ogg_seg_cnt = 0;
+        ist->ogg_seg_idx = 0;
+        ist->opus_ring_pos = 0;
+        ist->opus_ring_len = 0;
+        ist->opus_skip_rem = 0;
+        opus_decoder_ctl(ist->opus_dec, OPUS_RESET_STATE);
+        /* Pre-roll up to 4 frames (80 ms) to warm up MDCT overlap */
+        int pr;
+        for (pr = 0; pr < 4; pr++) {
+            int pkt_len = 0;
+            if (!ogg_next_packet(ist, ist->opus_pkt, &pkt_len)) break;
+            opus_decode(ist->opus_dec, ist->opus_pkt, (opus_int32)pkt_len, ist->opus_pcm, 5760, 0);
+        }
+        ist->samples_played = (ULONG)((uint64_t)ms_time_position * 48ULL);
+        return MPEGA_ERR_NONE;
+    }
     LONG byte_pos = (ist->pub.bitrate > 0) ? (LONG)((ms_time_position >> 3) * (uint32_t)ist->pub.bitrate) : 0;
     if (byte_pos < 0) byte_pos = 0;
     if (stream_seek_raw(ist, byte_pos) != 0) return MPEGA_ERR_EOF;

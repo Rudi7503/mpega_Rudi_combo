@@ -15,6 +15,10 @@ struct Library *MPEGABase = NULL;
     LP1NR(36, MPEGA_close, MPEGA_STREAM *, ms, a0, struct Library *, MPEGABase)
 #define MPEGA_decode_frame(ms, pcm) \
     LP2(42, LONG, MPEGA_decode_frame, MPEGA_STREAM *, ms, a0, WORD **, pcm, a1, struct Library *, MPEGABase)
+#define MPEGA_seek(ms, pos) \
+    LP2(48, LONG, MPEGA_seek, MPEGA_STREAM *, ms, a0, ULONG, pos, d0, struct Library *, MPEGABase)
+#define MPEGA_time(ms, pos) \
+    LP2(54, LONG, MPEGA_time, MPEGA_STREAM *, ms, a0, ULONG *, pos, a1, struct Library *, MPEGABase)
 
 static uint32_t get_ticks_50hz(void)
 {
@@ -46,9 +50,17 @@ int main(int argc, char **argv)
         CloseLibrary(MPEGABase);
         return 1;
     }
-    printf("Stream: layer=%d ch=%d dec_ch=%d freq=%ld bitrate=%d\n",
+    printf("Stream: layer=%d ch=%d dec_ch=%d freq=%ld bitrate=%d dur=%lu ms\n",
            (int)ms->layer, (int)ms->channels, (int)ms->dec_channels,
-           (long)ms->frequency, (int)ms->bitrate);
+           (long)ms->frequency, (int)ms->bitrate, (unsigned long)ms->ms_duration);
+
+    if (argc >= 4) {
+        ULONG seek_ms = (ULONG)atoi(argv[3]);
+        LONG sr = MPEGA_seek(ms, seek_ms);
+        ULONG cur_ms = 0;
+        MPEGA_time(ms, &cur_ms);
+        printf("Seek(%lu ms) -> ret=%ld, time=%lu ms\n", (unsigned long)seek_ms, (long)sr, (unsigned long)cur_ms);
+    }
 
     static WORD pcm_l[MPEGA_PCM_SIZE];
     static WORD pcm_r[MPEGA_PCM_SIZE];
