@@ -1,0 +1,6 @@
+*.lib.o
+*.o
+mpega_test_client
+test_mp3.mp3
+__pycache__/
+*.pyc

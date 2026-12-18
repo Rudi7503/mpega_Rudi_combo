@@ -1,0 +1,52 @@
+# Combined Drop-In mpega.library (MP3 / MP2 / AAC / Opus) for Apollo 68080
+CC = /home/papa/Vampire_V4/ApolloCrossDev/Compilers/GCC-6.50-Dev/bin/m68k-amigaos-gcc
+AS = /home/papa/Vampire_V4/ApolloCrossDev/Compilers/GCC-6.50-Dev/bin/vasmm68k_mot
+
+MP3_DIR  = ../mp3_decoder
+AAC_DIR  = ../aac_decoder
+OPUS_DIR = ../opus_decoder
+
+LIB_CFLAGS = -O2 -m68020 -m68881 -ffast-math -fomit-frame-pointer -noixemul \
+             -nostartfiles -fno-defer-pop -fno-builtin -DMPEGA_LIBRARY_BUILD \
+             -I$(MP3_DIR)/src -I$(AAC_DIR)/faad2/include -I$(OPUS_DIR)/opus/include
+
+APP_CFLAGS = -O2 -m68020 -fomit-frame-pointer -noixemul -I$(MP3_DIR)/src
+
+MP3_OBJS = $(MP3_DIR)/src/mp3_reader.lib.o $(MP3_DIR)/src/mp2_decode.lib.o \
+           $(MP3_DIR)/src/mp3_huffman.lib.o $(MP3_DIR)/src/mp3_huffman_dequant.lib.o \
+           $(MP3_DIR)/src/mp3_huff_t1_10.lib.o $(MP3_DIR)/src/mp3_huff_t11_20.lib.o \
+           $(MP3_DIR)/src/mp3_huff_t21_33.lib.o $(MP3_DIR)/src/mp3_pow43.lib.o \
+           $(MP3_DIR)/src/mp3_pow43_q12.lib.o $(MP3_DIR)/src/mp3_synth.lib.o \
+           $(MP3_DIR)/src/mp3_synth_ammx.o $(MP3_DIR)/src/mp3_imdct_mac.o \
+           $(MP3_DIR)/src/mp3_imdct_ammx.o $(MP3_DIR)/src/mp3_dct32_mac.o \
+           $(MP3_DIR)/src/mp3_dct32_ammx.o $(MP3_DIR)/src/mp3_huffman_asm.o \
+           $(MP3_DIR)/src/mp3_dequant_asm.o
+
+AAC_OBJS = $(filter-out $(AAC_DIR)/faad2/libfaad/cfft_hq.o,$(wildcard $(AAC_DIR)/faad2/libfaad/*.o)) \
+           $(AAC_DIR)/src/aac_imdct_mac.o $(AAC_DIR)/src/aac_cfft_mac.o \
+           $(AAC_DIR)/src/aac_pcm_asm.o $(AAC_DIR)/src/aac_huff_asm.o \
+           $(AAC_DIR)/src/aac_cfft_ammx.o
+
+OPUS_OBJS = $(wildcard $(OPUS_DIR)/opus/celt/*.o) \
+            $(wildcard $(OPUS_DIR)/opus/silk/*.o) \
+            $(wildcard $(OPUS_DIR)/opus/silk/fixed/*.o) \
+            $(wildcard $(OPUS_DIR)/opus/src/*.o) \
+            $(OPUS_DIR)/src/opus_dsp_mac.o $(OPUS_DIR)/src/opus_pvq_asm.o \
+            $(OPUS_DIR)/src/opus_ec_asm.o
+
+COMBO_OBJS = src/mpega_combo_lib.lib.o src/lib_compat.lib.o
+
+all: mpega.library mpega_test_client
+
+src/%.lib.o: src/%.c
+	$(CC) $(LIB_CFLAGS) -c $< -o $@
+
+mpega.library: $(COMBO_OBJS) $(MP3_OBJS) $(AAC_OBJS) $(OPUS_OBJS)
+	$(CC) $(LIB_CFLAGS) -o $@ $(COMBO_OBJS) $(MP3_OBJS) $(AAC_OBJS) $(OPUS_OBJS) -lm
+	cp -f mpega.library mpega_Rudi.library
+
+mpega_test_client: src/mpega_test_client.c
+	$(CC) $(APP_CFLAGS) -o $@ $< -lm
+
+clean:
+	rm -f $(COMBO_OBJS) mpega.library mpega_Rudi.library mpega_test_client
