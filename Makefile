@@ -1,14 +1,17 @@
-# Combined Drop-In mpega.library (MP3 / MP2 / AAC / Opus) for Apollo 68080
+# Combined Drop-In mpega.library (MP3 / MP2 / AAC / Opus / AC-3) for Apollo 68080
 CC = /home/papa/Vampire_V4/ApolloCrossDev/Compilers/GCC-6.50-Dev/bin/m68k-amigaos-gcc
 AS = /home/papa/Vampire_V4/ApolloCrossDev/Compilers/GCC-6.50-Dev/bin/vasmm68k_mot
 
 MP3_DIR  = ../mp3_decoder
 AAC_DIR  = ../aac_decoder
 OPUS_DIR = ../opus_decoder
+AC3_DIR  = ../ac3_decoder
 
 LIB_CFLAGS = -O2 -m68020 -m68881 -ffast-math -fomit-frame-pointer -noixemul \
              -nostartfiles -fno-defer-pop -fno-builtin -DMPEGA_LIBRARY_BUILD \
-             -I$(MP3_DIR)/src -I$(AAC_DIR)/faad2/include -I$(OPUS_DIR)/opus/include
+             -DLIBA52_FIXED \
+             -I$(MP3_DIR)/src -I$(AAC_DIR)/faad2/include -I$(OPUS_DIR)/opus/include \
+             -I$(AC3_DIR)/src -I$(AC3_DIR)/liba52/include -I$(AC3_DIR)/liba52/liba52
 
 APP_CFLAGS = -O2 -m68020 -fomit-frame-pointer -noixemul -I$(MP3_DIR)/src
 
@@ -34,6 +37,20 @@ OPUS_OBJS = $(wildcard $(OPUS_DIR)/opus/celt/*.o) \
             $(OPUS_DIR)/src/opus_dsp_mac.o $(OPUS_DIR)/src/opus_pvq_asm.o \
             $(OPUS_DIR)/src/opus_ec_asm.o
 
+AC3_OBJS = $(AC3_DIR)/liba52/liba52/bit_allocate.amiga.o \
+           $(AC3_DIR)/liba52/liba52/bitstream.amiga.o \
+           $(AC3_DIR)/liba52/liba52/cpu_accel.amiga.o \
+           $(AC3_DIR)/liba52/liba52/cpu_state.amiga.o \
+           $(AC3_DIR)/liba52/liba52/crc.amiga.o \
+           $(AC3_DIR)/liba52/liba52/downmix.amiga.o \
+           src/imdct.combo.o \
+           $(AC3_DIR)/liba52/liba52/parse.amiga.o \
+           $(AC3_DIR)/src/ac3_imdct_mac.o \
+           $(AC3_DIR)/src/ac3_ifft_ammx.o \
+           $(AC3_DIR)/src/ac3_coeff_asm.o \
+           $(AC3_DIR)/src/ac3_misc_asm.o \
+           $(AC3_DIR)/src/ac3_ba_exp_asm.o
+
 COMBO_OBJS = src/mpega_combo_lib.lib.o src/lib_compat.lib.o
 
 all: mpega.library mpega_test_client
@@ -41,8 +58,11 @@ all: mpega.library mpega_test_client
 src/%.lib.o: src/%.c
 	$(CC) $(LIB_CFLAGS) -c $< -o $@
 
-mpega.library: $(COMBO_OBJS) $(MP3_OBJS) $(AAC_OBJS) $(OPUS_OBJS)
-	$(CC) $(LIB_CFLAGS) -o $@ $(COMBO_OBJS) $(MP3_OBJS) $(AAC_OBJS) $(OPUS_OBJS) -lm
+src/imdct.combo.o: $(AC3_DIR)/liba52/liba52/imdct.c
+	$(CC) $(LIB_CFLAGS) -DUSE_AC3_MAC_IMDCT -DUSE_AC3_ASM_COEFF -DUSE_AC3_ASM_MISC -DUSE_AC3_AMMX_IFFT -c $< -o $@
+
+mpega.library: $(COMBO_OBJS) $(MP3_OBJS) $(AAC_OBJS) $(OPUS_OBJS) $(AC3_OBJS)
+	$(CC) $(LIB_CFLAGS) -o $@ $(COMBO_OBJS) $(MP3_OBJS) $(AAC_OBJS) $(OPUS_OBJS) $(AC3_OBJS) -lm
 	cp -f mpega.library mpega_Rudi.library
 
 mpega_test_client: src/mpega_test_client.c

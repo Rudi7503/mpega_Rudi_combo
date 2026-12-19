@@ -19,13 +19,15 @@
 #include "mp3_def.h"
 #include "neaacdec.h"
 #include "opus.h"
+#include "config.h"
+#include "a52.h"
 
 #define REG(reg, arg) arg __asm(#reg)
 
 #define LIB_VERSION  2
-#define LIB_REVISION 5
+#define LIB_REVISION 6
 #define LIB_NAME     "mpega.library"
-#define LIB_ID       "mpega 2.5 (18.12.26) [68080 MP3+MP2+AAC+Opus]\r\n"
+#define LIB_ID       "mpega 2.6 (19.12.26) [68080 MP3+MP2+AAC+Opus+AC3]\r\n"
 
 struct PrivateBase {
     struct Library pv_Lib;
@@ -35,6 +37,9 @@ struct PrivateBase {
 struct ExecBase   *SysBase = NULL;
 struct DosLibrary *DOSBase = NULL;
 struct Library    *UtilityBase = NULL;
+extern struct Library *MathIeeeDoubBasBase;
+extern struct Library *MathIeeeDoubTransBase;
+extern struct Library *MathIeeeSingBasBase;
 
 extern void *memcpy(void *dst, const void *src, size_t n);
 extern void *memmove(void *dst, const void *src, size_t n);
@@ -46,6 +51,7 @@ extern void  mp3_ms_stereo_mac(int32_t *left_q18, int32_t *right_q18, int count)
 #define FMT_MP3  0
 #define FMT_AAC  1
 #define FMT_OPUS 2
+#define FMT_AC3  3
 
 typedef struct {
     MPEGA_STREAM  pub;
@@ -90,6 +96,11 @@ typedef struct {
     int16_t       opus_pcm[5760 * 2];
     int           opus_ring_pos;
     int           opus_ring_len;
+
+    /* AC-3 state */
+    a52_state_t  *ac3_dec;
+    uint8_t       ac3_frame[4096];
+    int           ac3_blk_idx;
 } InternalStream;
 
 /* ---- Forward declarations ---- */
@@ -157,6 +168,9 @@ LONG LIB_Reserved(void) { return 0; }
 
 static void LibCleanup(void)
 {
+    if (MathIeeeSingBasBase)   { CloseLibrary(MathIeeeSingBasBase); MathIeeeSingBasBase = NULL; }
+    if (MathIeeeDoubBasBase)   { CloseLibrary(MathIeeeDoubBasBase); MathIeeeDoubBasBase = NULL; }
+    if (MathIeeeDoubTransBase) { CloseLibrary(MathIeeeDoubTransBase); MathIeeeDoubTransBase = NULL; }
     if (UtilityBase) { CloseLibrary(UtilityBase); UtilityBase = NULL; }
     if (DOSBase)     { CloseLibrary((struct Library *)DOSBase); DOSBase = NULL; }
 }
@@ -166,6 +180,9 @@ struct Library *LibInit(REG(d0, struct PrivateBase *pb), REG(a0, BPTR seglist), 
     SysBase = sysbase;
     DOSBase = (struct DosLibrary *)OpenLibrary("dos.library", 36);
     UtilityBase = OpenLibrary("utility.library", 36);
+    MathIeeeDoubBasBase   = OpenLibrary("mathieeedoubbas.library", 34);
+    MathIeeeDoubTransBase = OpenLibrary("mathieeedoubtrans.library", 34);
+    MathIeeeSingBasBase   = OpenLibrary("mathieeesingbas.library", 34);
     if (DOSBase && UtilityBase) {
         pb->pv_Lib.lib_Revision = LIB_REVISION;
         pb->pv_SegList = seglist;
@@ -561,6 +578,40 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
         return &ist->pub;
     }
 
+    /* 1b. Check AC-3 (0x0B 0x77 syncframe) */
+    if (p[0] == 0x0B && p[1] == 0x77) {
+        int a_flags = 0, a_sr = 0, a_br = 0;
+        int a_len = a52_syncinfo((uint8_t *)p, &a_flags, &a_sr, &a_br);
+        if (a_len > 0 && a_sr > 0 && a_br > 0) {
+            ist->ac3_dec = a52_init();
+            if (!ist->ac3_dec) {
+                LIB_MPEGA_close(pb, &ist->pub);
+                return NULL;
+            }
+            static const int ac3_ch_tbl[11] = {2, 1, 2, 3, 3, 4, 4, 5, 1, 1, 2};
+            int acmod = a_flags & A52_CHANNEL_MASK;
+            int ch = (acmod < 11) ? ac3_ch_tbl[acmod] : 2;
+            if (a_flags & A52_LFE) ch++;
+            ist->fmt               = FMT_AC3;
+            ist->ac3_blk_idx       = 6; /* load frame 0 on first decode_frame */
+            ist->force_mono        = (ctrl && ctrl->layer_3.force_mono) ? 1 : 0;
+            ist->pub.norm          = 1;
+            ist->pub.layer         = 3;
+            ist->pub.mode          = (ch == 1) ? MPEGA_MODE_MONO : MPEGA_MODE_STEREO;
+            ist->pub.bitrate       = (WORD)(a_br / 1000);
+            ist->pub.frequency     = (LONG)a_sr;
+            ist->pub.channels      = (WORD)ch;
+            ist->pub.ms_duration   = (ist->stream_size > 0)
+                                     ? (ULONG)((uint64_t)(uint32_t)ist->stream_size * 8000ULL / (uint64_t)(uint32_t)a_br)
+                                     : 0UL;
+            ist->pub.dec_channels  = (ist->force_mono || ch == 1) ? 1 : 2;
+            ist->pub.dec_quality   = 2;
+            ist->pub.dec_frequency = (LONG)a_sr;
+            ist->pub.handle        = ist;
+            return &ist->pub;
+        }
+    }
+
     /* 2. Skip ID3v2 if present, then distinguish ADTS AAC vs MP3/MP2 */
     skip_id3v2(ist);
     if (!ensure_in_buf(ist, 7)) {
@@ -662,6 +713,7 @@ void LIB_MPEGA_close(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms))
     (void)pb;
     if (!ms) return;
     InternalStream *ist = (InternalStream *)ms;
+    if (ist->ac3_dec)  { a52_free(ist->ac3_dec); ist->ac3_dec = NULL; }
     if (ist->opus_dec) { opus_decoder_destroy(ist->opus_dec); ist->opus_dec = NULL; }
     if (ist->aac_dec)  { NeAACDecClose(ist->aac_dec); ist->aac_dec = NULL; }
     if (ist->bs_access && ist->bs_handle) {
@@ -682,6 +734,66 @@ LONG LIB_MPEGA_decode_frame(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREA
     (void)pb;
     if (!ms || !pcm || !pcm[0]) return MPEGA_ERR_BADVALUE;
     InternalStream *ist = (InternalStream *)ms;
+
+    if (ist->fmt == FMT_AC3) {
+        if (ist->ac3_blk_idx >= 6) {
+            int found = 0;
+            while (ensure_in_buf(ist, 7)) {
+                const uint8_t *ap = ist->in_buf + ist->in_pos;
+                if (ap[0] == 0x0B && ap[1] == 0x77) {
+                    int a_flags = 0, a_sr = 0, a_br = 0;
+                    int a_len = a52_syncinfo((uint8_t *)ap, &a_flags, &a_sr, &a_br);
+                    if (a_len > 0 && a_len <= (int)sizeof(ist->ac3_frame)) {
+                        if (!ensure_in_buf(ist, a_len)) return MPEGA_ERR_EOF;
+                        memcpy(ist->ac3_frame, ist->in_buf + ist->in_pos, (size_t)a_len);
+                        ist->in_pos += a_len;
+                        int out_flags = A52_STEREO | A52_ADJUST_LEVEL;
+                        level_t lvl = (level_t)(1 << 26);
+                        if (a52_frame(ist->ac3_dec, ist->ac3_frame, &out_flags, &lvl, 0) == 0) {
+                            a52_dynrng(ist->ac3_dec, NULL, NULL);
+                            ist->ac3_blk_idx = 0;
+                            found = 1;
+                            break;
+                        }
+                        continue;
+                    }
+                }
+                ist->in_pos++;
+            }
+            if (!found) return MPEGA_ERR_EOF;
+        }
+        sample_t *samps = a52_samples(ist->ac3_dec);
+        WORD *out_l = pcm[0];
+        WORD *out_r = (ist->pub.dec_channels > 1 && pcm[1]) ? pcm[1] : NULL;
+        int out_n = 0;
+        int b;
+        for (b = 0; b < 3 && ist->ac3_blk_idx < 6; b++, ist->ac3_blk_idx++) {
+            if (a52_block(ist->ac3_dec) != 0) {
+                ist->ac3_blk_idx = 6;
+                break;
+            }
+            int k;
+            if (out_r) {
+                for (k = 0; k < 256; k++) {
+                    int32_t vl = samps[k] >> 15;
+                    int32_t vr = samps[256 + k] >> 15;
+                    if (vl > 32767) vl = 32767; else if (vl < -32768) vl = -32768;
+                    if (vr > 32767) vr = 32767; else if (vr < -32768) vr = -32768;
+                    out_l[out_n + k] = (WORD)vl;
+                    out_r[out_n + k] = (WORD)vr;
+                }
+            } else {
+                for (k = 0; k < 256; k++) {
+                    int32_t vm = ((samps[k] >> 15) + (samps[256 + k] >> 15)) >> 1;
+                    if (vm > 32767) vm = 32767; else if (vm < -32768) vm = -32768;
+                    out_l[out_n + k] = (WORD)vm;
+                }
+            }
+            out_n += 256;
+        }
+        ist->samples_played += (ULONG)out_n;
+        return (out_n > 0) ? (LONG)out_n : MPEGA_ERR_EOF;
+    }
 
     if (ist->fmt == FMT_OPUS) {
         while (ist->opus_ring_pos >= ist->opus_ring_len) {
@@ -863,6 +975,21 @@ LONG LIB_MPEGA_seek(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms), 
     (void)pb;
     if (!ms) return MPEGA_ERR_BADVALUE;
     InternalStream *ist = (InternalStream *)ms;
+    if (ist->fmt == FMT_AC3) {
+        LONG byte_pos = (ist->pub.bitrate > 0) ? (LONG)((uint64_t)ms_time_position * (uint64_t)ist->pub.bitrate / 8ULL) : 0;
+        if (byte_pos < 0) byte_pos = 0;
+        if (stream_seek_raw(ist, byte_pos) != 0) return MPEGA_ERR_EOF;
+        ist->file_pos = byte_pos;
+        ist->in_pos = 0;
+        ist->in_len = 0;
+        ist->eof = 0;
+        ist->ac3_blk_idx = 6;
+        if (ist->pub.frequency > 0) {
+            uint32_t freq = (uint32_t)ist->pub.frequency;
+            ist->samples_played = (ms_time_position / 1000UL) * freq + ((ms_time_position % 1000UL) * freq) / 1000UL;
+        }
+        return MPEGA_ERR_NONE;
+    }
     if (ist->fmt == FMT_OPUS) {
         if (ms_time_position == 0 || ist->stream_size <= ist->opus_data_start) {
             if (stream_seek_raw(ist, ist->opus_data_start) != 0) return MPEGA_ERR_EOF;
@@ -964,7 +1091,11 @@ LONG LIB_MPEGA_find_sync(REG(a6, struct PrivateBase *pb), REG(a0, UBYTE *buffer)
     int off = mp3_find_sync((const uint8_t *)buffer, (int)buffer_size);
     if (off >= 0) return (LONG)off;
     off = adts_find_sync((const uint8_t *)buffer, (int)buffer_size);
-    return (off >= 0) ? (LONG)off : MPEGA_ERR_NO_SYNC;
+    if (off >= 0) return (LONG)off;
+    for (LONG i = 0; i + 1 < buffer_size; i++) {
+        if (buffer[i] == 0x0B && buffer[i + 1] == 0x77) return i;
+    }
+    return MPEGA_ERR_NO_SYNC;
 }
 
 LONG LIB_MPEGA_scale(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms), REG(d0, LONG scale_percent))
