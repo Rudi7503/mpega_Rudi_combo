@@ -2,7 +2,9 @@
 CC = /home/papa/Vampire_V4/ApolloCrossDev/Compilers/GCC-6.50-Dev/bin/m68k-amigaos-gcc
 AS = /home/papa/Vampire_V4/ApolloCrossDev/Compilers/GCC-6.50-Dev/bin/vasmm68k_mot
 
-MP3_DIR  = ../mp3_decoder
+ASFLAGS = -Fhunk -m68080 -opt-speed
+
+MP3_DIR  = mpeg_optimized
 AAC_DIR  = ../aac_decoder
 OPUS_DIR = ../opus_decoder
 AC3_DIR  = ../ac3_decoder
@@ -54,6 +56,12 @@ AC3_OBJS = $(AC3_DIR)/liba52/liba52/bit_allocate.amiga.o \
 COMBO_OBJS = src/mpega_combo_lib.lib.o src/lib_compat.lib.o
 
 all: mpega.library mpega_test_client
+
+$(MP3_DIR)/src/%.lib.o: $(MP3_DIR)/src/%.c
+	$(CC) $(LIB_CFLAGS) -c $< -o $@
+
+$(MP3_DIR)/src/%.o: $(MP3_DIR)/src/%.s
+	$(AS) $(ASFLAGS) $< -o $@
 
 src/%.lib.o: src/%.c
 	$(CC) $(LIB_CFLAGS) -c $< -o $@

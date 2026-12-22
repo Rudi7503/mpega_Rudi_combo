@@ -187,6 +187,7 @@ struct Library *LibInit(REG(d0, struct PrivateBase *pb), REG(a0, BPTR seglist), 
         pb->pv_Lib.lib_Revision = LIB_REVISION;
         pb->pv_SegList = seglist;
         mp3_synth_init_tables_public();
+        mp2_init_triplets();
         return &pb->pv_Lib;
     }
     LibCleanup();
