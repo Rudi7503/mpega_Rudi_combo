@@ -37,7 +37,7 @@ OPUS_OBJS = $(wildcard $(OPUS_DIR)/opus/celt/*.o) \
             $(wildcard $(OPUS_DIR)/opus/silk/fixed/*.o) \
             $(wildcard $(OPUS_DIR)/opus/src/*.o) \
             $(OPUS_DIR)/src/opus_dsp_mac.o $(OPUS_DIR)/src/opus_pvq_asm.o \
-            $(OPUS_DIR)/src/opus_ec_asm.o
+            $(OPUS_DIR)/src/opus_ec_asm.o $(OPUS_DIR)/src/opus_fft_ammx.o
 
 AC3_OBJS = $(AC3_DIR)/liba52/liba52/bit_allocate.amiga.o \
            $(AC3_DIR)/liba52/liba52/bitstream.amiga.o \
