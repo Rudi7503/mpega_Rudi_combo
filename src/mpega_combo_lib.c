@@ -82,6 +82,10 @@ typedef struct {
     /* AAC state */
     NeAACDecHandle aac_dec;
     uint8_t        aac_frame[8192];
+    int16_t        aac_pcm[4096 * 2];
+    int            aac_ring_pos;
+    int            aac_ring_len;
+    int            aac_ring_ch;
 
     /* Ogg-Opus state */
     OpusDecoder  *opus_dec;
@@ -374,15 +378,34 @@ static int ogg_next_packet(InternalStream *ist, uint8_t *out_pkt, int *out_len)
 }
 
 /* ---- ADTS AAC frame reader ---- */
+static int adts_parse_hdr(const uint8_t *p, int avail, int *out_fl)
+{
+    if (avail < 7) return 0;
+    if (p[0] != 0xFF || (p[1] & 0xF6) != 0xF0) return 0;
+    /* MPEG-4/2 layer field (bits 2..1 of byte 1) must be 00 for ADTS AAC */
+    if ((p[1] & 0x06) != 0) return 0;
+    int sr_idx = (p[2] >> 2) & 0x0F;
+    if (sr_idx >= 13) return 0; /* reserved sampling frequency */
+    int fl = ((int)(p[3] & 0x03) << 11) |
+             ((int)p[4] << 3) |
+             ((int)(p[5] >> 5) & 0x07);
+    if (fl < 7 || fl > 8192) return 0;
+    if (out_fl) *out_fl = fl;
+    return 1;
+}
+
 static int adts_find_sync(const uint8_t *buf, int len)
 {
     int i;
     for (i = 0; i + 7 <= len; i++) {
-        if (buf[i] == 0xFF && (buf[i + 1] & 0xF6) == 0xF0) {
-            int fl = ((int)(buf[i + 3] & 0x03) << 11) |
-                     ((int)buf[i + 4] << 3) |
-                     ((int)(buf[i + 5] >> 5) & 0x07);
-            if (fl >= 7 && fl <= 8192) return i;
+        int fl = 0;
+        if (adts_parse_hdr(buf + i, len - i, &fl)) {
+            /* If we have enough buffered data, confirm the next ADTS header too */
+            if (i + fl + 7 <= len) {
+                if (adts_parse_hdr(buf + i + fl, len - (i + fl), NULL)) return i;
+            } else {
+                return i;
+            }
         }
     }
     return -1;
@@ -613,20 +636,39 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
         }
     }
 
-    /* 2. Skip ID3v2 if present, then distinguish ADTS AAC vs MP3/MP2 */
+    /* 2. Skip ID3v2 if present, then distinguish ADTS AAC vs MP3/MP2 reliably */
     skip_id3v2(ist);
     if (!ensure_in_buf(ist, 7)) {
         LIB_MPEGA_close(pb, &ist->pub);
         return NULL;
     }
+    /* Read more data up front (when available) so we can verify two consecutive frame headers */
+    (void)ensure_in_buf(ist, 4096);
     p = ist->in_buf + ist->in_pos;
+    int det_avail = ist->in_len - ist->in_pos;
 
     int is_aac = 0;
-    if (p[0] == 0xFF && (p[1] & 0xF6) == 0xF0) {
+    MP3Header probe_hdr;
+    int mp3_ok_at_0 = (det_avail >= 4 && mp3_parse_header(p, &probe_hdr) == 0 &&
+                       probe_hdr.frame_size > 4 && probe_hdr.frame_size <= (int)sizeof(ist->frame_buf));
+    if (mp3_ok_at_0 && det_avail >= probe_hdr.frame_size + 4) {
+        MP3Header next_hdr;
+        mp3_ok_at_0 = (mp3_parse_header(p + probe_hdr.frame_size, &next_hdr) == 0 &&
+                       next_hdr.layer == probe_hdr.layer &&
+                       next_hdr.sample_rate == probe_hdr.sample_rate);
+    }
+
+    int adts_fl = 0;
+    int adts_ok_at_0 = adts_parse_hdr(p, det_avail, &adts_fl);
+    if (adts_ok_at_0 && det_avail >= adts_fl + 7) {
+        adts_ok_at_0 = adts_parse_hdr(p + adts_fl, det_avail - adts_fl, NULL);
+    }
+
+    if (adts_ok_at_0 && !mp3_ok_at_0) {
         is_aac = 1;
-    } else if (!(p[0] == 0xFF && (p[1] & 0xE0) == 0xE0)) {
-        int aac_off = adts_find_sync(p, ist->in_len - ist->in_pos);
-        int mp3_off = mp3_find_sync(p, ist->in_len - ist->in_pos);
+    } else if (!adts_ok_at_0 && !mp3_ok_at_0) {
+        int aac_off = adts_find_sync(p, det_avail);
+        int mp3_off = mp3_find_sync(p, det_avail);
         if (aac_off >= 0 && (mp3_off < 0 || aac_off < mp3_off)) {
             is_aac = 1;
         }
@@ -823,7 +865,7 @@ LONG LIB_MPEGA_decode_frame(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREA
     }
 
     if (ist->fmt == FMT_AAC) {
-        for (;;) {
+        while (ist->aac_ring_pos >= ist->aac_ring_len) {
             int fl = 0;
             const uint8_t *fptr = read_next_adts_frame(ist, &fl);
             if (!fptr) return MPEGA_ERR_EOF;
@@ -831,13 +873,31 @@ LONG LIB_MPEGA_decode_frame(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREA
             int16_t *out = (int16_t *)NeAACDecDecode(ist->aac_dec, &fi, (unsigned char *)fptr, (unsigned long)fl);
             if (fi.error == 0 && fi.samples > 0 && out) {
                 int ch = fi.channels ? fi.channels : 2;
-                int out_n = (int)(fi.samples / ch);
-                if (out_n > MPEGA_PCM_SIZE) out_n = MPEGA_PCM_SIZE;
-                deinterleave_pcm(out, out_n, ch, ist->pub.dec_channels, pcm);
-                ist->samples_played += (ULONG)out_n;
-                return (LONG)out_n;
+                int n_per_ch = (int)(fi.samples / ch);
+                if (n_per_ch <= 0) continue;
+                if (n_per_ch > 4096) n_per_ch = 4096;
+                int copy_ch = (ch > 2) ? 2 : ch;
+                if (ch <= 2) {
+                    memcpy(ist->aac_pcm, out, (size_t)(n_per_ch * ch) * sizeof(int16_t));
+                } else {
+                    for (int k = 0; k < n_per_ch; k++) {
+                        ist->aac_pcm[k * 2]     = out[k * ch];
+                        ist->aac_pcm[k * 2 + 1] = out[k * ch + 1];
+                    }
+                }
+                ist->aac_ring_pos = 0;
+                ist->aac_ring_len = n_per_ch;
+                ist->aac_ring_ch  = copy_ch;
+                break;
             }
         }
+        int avail = ist->aac_ring_len - ist->aac_ring_pos;
+        int out_n = (avail > MPEGA_PCM_SIZE) ? MPEGA_PCM_SIZE : avail;
+        deinterleave_pcm(ist->aac_pcm + ist->aac_ring_pos * ist->aac_ring_ch,
+                         out_n, ist->aac_ring_ch, ist->pub.dec_channels, pcm);
+        ist->aac_ring_pos += out_n;
+        ist->samples_played += (ULONG)out_n;
+        return (LONG)out_n;
     }
 
     /* FMT_MP3 / MP2 */
@@ -1063,6 +1123,8 @@ LONG LIB_MPEGA_seek(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms), 
     ist->in_len = 0;
     ist->eof = 0;
     ist->res_len = 0;
+    ist->aac_ring_pos = 0;
+    ist->aac_ring_len = 0;
     memset(&ist->synth, 0, sizeof(ist->synth));
     if (ist->pub.frequency > 0) {
         uint32_t freq = (uint32_t)ist->pub.frequency;
