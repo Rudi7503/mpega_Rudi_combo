@@ -940,15 +940,22 @@ LONG LIB_MPEGA_decode_frame(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREA
         br.bit_offset = 0;
         br.size_in_bits = (uint32_t)((mdb + main_len) * 8);
     } else {
-        if (main_len <= 8192) {
-            memcpy(ist->reservoir, main_ptr, (size_t)main_len);
-            ist->res_len = main_len;
+        /* Keep appending into the bit reservoir so mid-stream joins with mdb > main_len recover! */
+        if (main_len <= 4096) {
+            int keep = (ist->res_len > 4096) ? 4096 : ist->res_len;
+            if (keep > 0 && ist->res_len + main_len > 8192) {
+                memmove(ist->reservoir, ist->reservoir + ist->res_len - keep, (size_t)keep);
+                ist->res_len = keep;
+            }
+            memcpy(ist->reservoir + ist->res_len, main_ptr, (size_t)main_len);
+            ist->res_len += main_len;
         } else {
             ist->res_len = 0;
         }
-        br.buffer = (uint8_t *)(fptr + hdr_off + hdr.side_info_size);
+        /* Skip this underflowed granule cleanly (decode zero bits -> silence instead of garbage) */
+        br.buffer = (uint8_t *)main_ptr;
         br.bit_offset = 0;
-        br.size_in_bits = (uint32_t)(main_len * 8);
+        br.size_in_bits = 0;
     }
 
     for (int gr = 0; gr < 2; gr++) {
@@ -989,7 +996,7 @@ LONG LIB_MPEGA_decode_frame(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREA
             if (gr == 0 && has_scfsi) {
                 memcpy(ist->scalefac_l[ch], gi.scalefac_l, sizeof(gi.scalefac_l));
             }
-            dequantize_samples_q18(ist->is_samples, ist->xr_q18[ch], &gi, nz_end_ch[ch]);
+            nz_end_ch[ch] = dequantize_samples_q18(ist->is_samples, ist->xr_q18[ch], &gi, nz_end_ch[ch]);
         }
 
         if (hdr.channels == 2 && hdr.channel_mode == 1 && (hdr.mode_extension & 2)) {
