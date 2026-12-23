@@ -108,6 +108,7 @@ typedef struct {
         int32_t mix_q16[2][36][32];
     } mp2;
     MP2Band bands[64];
+    int      fast_ammx; /* 0 = HQ 32-bit MAC + 16-bit window (quality 2), 1 = fast AMMX (quality 0/1) */
 } MP3SynthState;
 
 void mp3_synth_init_tables_public(void);

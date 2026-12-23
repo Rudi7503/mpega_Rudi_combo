@@ -582,7 +582,7 @@ void mp3_synthesize_granule_bt_q18_ctx(MP3SynthState *st, int ch, const int32_t 
         init_synthesis_tables();
     }
 
-#ifndef MP3_USE_FAST_AMMX
+    if (!st->fast_ammx) {
     int32_t time_samples_q16[18][32];
     memset(time_samples_q16, 0, sizeof(time_samples_q16));
     int bt_norm = (block_type >= 0 && block_type <= 3) ? block_type : 0;
@@ -663,7 +663,7 @@ void mp3_synthesize_granule_bt_q18_ctx(MP3SynthState *st, int ch, const int32_t 
         mp3_filterbank_18_asm(time_samples_q16, st->V_delay[ch], &st->V_pos[ch], D_q14, pcm_ch_out, 1, cos_ptrs);
     }
     return;
-#else
+    }
 
     int16_t time_samples_q11[18][32] __attribute__((aligned(8)));
     mp3_zero_ammx(time_samples_q11, 36); /* 36 * 32B = 1152B via AMMX */
@@ -743,7 +743,6 @@ void mp3_synthesize_granule_bt_q18_ctx(MP3SynthState *st, int ch, const int32_t 
     st->ov_nonzero_mask[ch] = mask;
 
     mp3_filterbank_18_ammx(time_samples_q11, st->V_delay[ch], &st->V_pos[ch], window_ammx, pcm_ch_out, 1, dct32_ammx_q15);
-#endif
 }
 
 void mp3_synth_filterbank_18_ctx(MP3SynthState *st, int ch, int16_t samples_q12[18][32],

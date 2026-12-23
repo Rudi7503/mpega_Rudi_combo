@@ -378,7 +378,21 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
     ist->pub.copyright     = 0;
     ist->pub.original      = 0;
     ist->pub.dec_channels  = (ist->force_mono || hdr.channels == 1) ? 1 : 2;
-    ist->pub.dec_quality   = 2;
+    {
+        WORD req_q = 2;
+        if (ctrl && hdr.layer == 3) {
+            req_q = (ist->pub.dec_channels == 1)
+                ? ctrl->layer_3.mono.quality
+                : ctrl->layer_3.stereo.quality;
+        }
+        if (req_q <= 1 && hdr.layer == 3) {
+            ist->synth.fast_ammx = 1;
+            ist->pub.dec_quality = (req_q < 0) ? 0 : req_q;
+        } else {
+            ist->synth.fast_ammx = 0;
+            ist->pub.dec_quality = 2;
+        }
+    }
     ist->pub.dec_frequency = (LONG)hdr.sample_rate;
     ist->pub.handle        = ist;
 
@@ -538,7 +552,11 @@ LONG LIB_MPEGA_seek(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms), 
     ist->in_len = 0;
     ist->eof = 0;
     ist->res_len = 0;
-    memset(&ist->synth, 0, sizeof(ist->synth));
+    {
+        int saved_fast_ammx = ist->synth.fast_ammx;
+        memset(&ist->synth, 0, sizeof(ist->synth));
+        ist->synth.fast_ammx = saved_fast_ammx;
+    }
     if (ist->pub.frequency > 0) {
         uint32_t freq = (uint32_t)ist->pub.frequency;
         ist->samples_played = (ms_time_position / 1000UL) * freq + ((ms_time_position % 1000UL) * freq) / 1000UL;
