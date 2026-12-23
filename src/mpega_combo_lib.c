@@ -67,7 +67,8 @@ typedef struct {
     int           scale_percent;
     ULONG         samples_played;
 
-    uint8_t       in_buf[IN_BUF_SIZE];
+    uint8_t      *in_buf;
+    int           in_buf_size;
     int           in_pos;
     int           in_len;
     int           eof;
@@ -283,8 +284,8 @@ static int ensure_in_buf(InternalStream *ist, int needed)
     ist->in_pos = 0;
     ist->in_len = avail;
 
-    while (ist->in_len < needed) {
-        LONG got = stream_read_raw(ist, ist->in_buf + ist->in_len, IN_BUF_SIZE - ist->in_len);
+    while (ist->in_len < needed && ist->in_len < ist->in_buf_size) {
+        LONG got = stream_read_raw(ist, ist->in_buf + ist->in_len, ist->in_buf_size - ist->in_len);
         if (got <= 0) {
             ist->eof = 1;
             break;
@@ -525,20 +526,27 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
     if (!ist) return NULL;
     ist->scale_percent = 100;
 
+    int req_bs = (ctrl && ctrl->stream_buffer_size > 0) ? (int)ctrl->stream_buffer_size : IN_BUF_SIZE;
+    if (req_bs < 4096) req_bs = 4096;
+    if (req_bs > 1024 * 1024) req_bs = 1024 * 1024;
+    ist->in_buf_size = req_bs;
+    ist->in_buf = (uint8_t *)AllocVec((ULONG)ist->in_buf_size, MEMF_ANY);
+    if (!ist->in_buf) { FreeVec(ist); return NULL; }
+
     if (ctrl && ctrl->bs_access) {
         MPEGA_ACCESS acc;
         acc.func = MPEGA_BSFUNC_OPEN;
         acc.data.open.stream_name = stream_name;
-        acc.data.open.buffer_size = ctrl->stream_buffer_size > 0 ? ctrl->stream_buffer_size : IN_BUF_SIZE;
+        acc.data.open.buffer_size = ist->in_buf_size;
         acc.data.open.stream_size = 0;
         ist->bs_access = ctrl->bs_access;
         ist->bs_handle = (APTR)CallHookPkt(ist->bs_access, NULL, &acc);
-        if (!ist->bs_handle) { FreeVec(ist); return NULL; }
+        if (!ist->bs_handle) { FreeVec(ist->in_buf); FreeVec(ist); return NULL; }
         ist->stream_size = acc.data.open.stream_size;
     } else {
-        if (!stream_name) { FreeVec(ist); return NULL; }
+        if (!stream_name) { FreeVec(ist->in_buf); FreeVec(ist); return NULL; }
         ist->dos_fh = Open((CONST_STRPTR)stream_name, MODE_OLDFILE);
-        if (!ist->dos_fh) { FreeVec(ist); return NULL; }
+        if (!ist->dos_fh) { FreeVec(ist->in_buf); FreeVec(ist); return NULL; }
         Seek(ist->dos_fh, 0, OFFSET_END);
         ist->stream_size = Seek(ist->dos_fh, 0, OFFSET_BEGINNING);
     }
@@ -872,6 +880,10 @@ void LIB_MPEGA_close(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms))
     if (ist->dos_fh) {
         Close(ist->dos_fh);
         ist->dos_fh = 0;
+    }
+    if (ist->in_buf) {
+        FreeVec(ist->in_buf);
+        ist->in_buf = NULL;
     }
     FreeVec(ist);
 }
