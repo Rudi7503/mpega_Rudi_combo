@@ -421,6 +421,9 @@ LONG LIB_MPEGA_decode_frame(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREA
 {
     (void)pb;
     if (!ms || !pcm || !pcm[0]) return MPEGA_ERR_BADVALUE;
+    /* Apollo 68080: set SR bit 11 (AMMX context flag) so Exec saves/restores
+       AMMX registers e0-e23 across task switches and never clobbers them. */
+    __asm__ volatile(".word 0x007C,0x0800" ::: "cc"); /* ori.w #$0800,sr */
     InternalStream *ist = (InternalStream *)ms;
 
     MP3Header hdr;
