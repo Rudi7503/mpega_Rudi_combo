@@ -65,7 +65,8 @@ VORBIS_OBJS = $(VORBIS_DIR)/obj/mdct.o $(VORBIS_DIR)/obj/block.o \
               $(VORBIS_DIR)/obj/ogg_bitwise.o \
               $(VORBIS_DIR)/obj/vorbis_window_asm.o \
               $(VORBIS_DIR)/obj/vorbis_imdct_ammx.o \
-              $(VORBIS_DIR)/obj/vorbis_floor1_asm.o
+              $(VORBIS_DIR)/obj/vorbis_floor1_asm.o \
+              $(VORBIS_DIR)/obj/vorbis_pcm_asm.o
 
 COMBO_OBJS = src/mpega_combo_lib.lib.o src/lib_compat.lib.o
 

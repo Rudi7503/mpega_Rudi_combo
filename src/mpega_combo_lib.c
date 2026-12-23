@@ -963,16 +963,9 @@ LONG LIB_MPEGA_decode_frame(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREA
         WORD *out_l = pcm[0];
         WORD *out_r = (ist->pub.dec_channels > 1 && pcm[1]) ? pcm[1] : NULL;
         if (out_r && vch >= 2) {
-            ogg_int32_t *sl = vpcm[0];
-            ogg_int32_t *sr = vpcm[1];
-            for (int k = 0; k < out_n; k++) {
-                ogg_int32_t vl = sl[k] >> 9;
-                ogg_int32_t vr = sr[k] >> 9;
-                if (vl > 32767) vl = 32767; else if (vl < -32768) vl = -32768;
-                if (vr > 32767) vr = 32767; else if (vr < -32768) vr = -32768;
-                out_l[k] = (WORD)vl;
-                out_r[k] = (WORD)vr;
-            }
+            extern void vorbis_pcm_stereo_asm(const ogg_int32_t *sl, const ogg_int32_t *sr,
+                                              WORD *out_l, WORD *out_r, int count);
+            vorbis_pcm_stereo_asm(vpcm[0], vpcm[1], out_l, out_r, out_n);
         } else if (vch >= 2) {
             ogg_int32_t *sl = vpcm[0];
             ogg_int32_t *sr = vpcm[1];
