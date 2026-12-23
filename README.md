@@ -1,0 +1,63 @@
+# mpega.library v2.7 (Apollo 68080 / AMMX)
+
+An Apollo 68080/AMMX-accelerated drop-in replacement for `mpega.library` supporting **MP3**, **MP2**, **AAC / HE-AAC+ (ADTS)**, **Ogg Opus**, **Ogg Vorbis**, and **AC-3 (Dolby Digital)** with automatic header detection.
+
+> **Requirement:** Apollo Vampire V4 / A6000 with **68080 CPU + AMMX** (Apollo Core **≥ 12900**). Will not run on classic 68020/030/040/060 systems without 68080/AMMX.
+
+---
+
+## Performance & Quality (Measured on Apollo A6000)
+
+All measurements run against `LIBS:mpega.library` v2.7 (`703940` B, full samplerate & HQ decoding):
+
+| Codec | Test Stream | Realtime Speed | Quality / Notes |
+|---|---|---|---|
+| **MP2** | 44.1 kHz, 2ch, 192 kbps | **`34.37x`** | Fixed LSF (`41.82 dB` SNR) |
+| **MP3** | 44.1 kHz, 2ch, 128 kbps | **`12.63x` – `13.26x`** | Full 44.1 kHz HQ, bit-reservoir recovery fix |
+| **AC-3 2.0** | 48 kHz, 2ch, 192 kbps | **`9.50x`** | Fixed-point `liba52` + AMMX/MAC |
+| **AAC / HE-AAC+** | 44.1 kHz, 2ch, 111 kbps | **`8.20x`** | FAAD2 + AMMX `BFLYw` 2048 IMDCT & MAC |
+| **Ogg Vorbis** | 44.1 kHz, 2ch, 128–160 kbps | **`7.46x` – `7.81x`** | Tremor + AMMX IMDCT (per-stage scaling), **`47.61–48.25 dB` SNR** vs. `libvorbisfile 1.3.7` |
+| **AC-3 5.1 → 2.0** | 48 kHz, 6ch→2ch, 448 kbps | **`6.36x` – `6.41x`** | Downmix to stereo + seek verified |
+| **Ogg Opus** | 48 kHz, 2ch, 128 kbps | **`3.09x` – `3.11x`** | 4-wide AMMX SoA FFT (`53.54 dB` SNR) + seek verified |
+
+*(Seek verified on Ogg Opus, Ogg Vorbis, and AC-3 5.1.)*
+
+---
+
+## Installation
+
+1. Back up your existing `LIBS:mpega.library` (e.g., to `LIBS:mpega.library.orig`).
+2. Copy `mpega.library` from this repository to `LIBS:mpega.library`.
+3. Run `Avail FLUSH` or reboot.
+
+### Included Tools
+- **`RudiRadio`** (`src/stream_radio.c`) — lightweight native AmigaOS GadTools web-radio player using `mpega.library` and direct Arne DMA output (20 built-in HTTP streams including MP3 and HE-AAC+/SBR, custom URL box, Play/Stop, HTTP 301/302 redirects, ICY metadata stripping).
+- **`mpega_test_client`** (`src/mpega_test_client.c`) — CLI benchmark and seek tester (`mpega_test_client LIBS:mpega.library <file> [seek_ms]`).
+
+---
+
+## Key Features & Fixes
+
+- Drop-in `mpega.library` v2 API (`MPEGA_open`, `MPEGA_close`, `MPEGA_decode_frame`, `MPEGA_seek`, `MPEGA_time`, `MPEGA_find_sync`, `MPEGA_scale`).
+- Dynamic `ctrl->stream_buffer_size` allocation (`4 KB – 1 MB`, default `16 KB`).
+- MP3 bit-reservoir recovery on mid-stream joins (`main_data_begin > main_len`), fixing garbled live streams (e.g., SomaFM 128 kbps).
+- Arbitrary-size Ogg Vorbis/Opus comment header skipping (`ogg_next_packet_skip`), supporting files with large embedded cover art.
+- Internal ring buffers for formats outputting > `1152` samples per frame (HE-AAC+/SBR, Opus).
+
+See [COMPATIBILITY.md](COMPATIBILITY.md) for exact behavioral differences compared to the original `mpega.library` v2.4.
+
+---
+
+## Building
+
+Requires ApolloCrossDev (`m68k-amigaos-gcc` 6.50 + `vasmm68k_mot`) and the sibling decoder directories (`../aac_decoder`, `../opus_decoder`, `../ac3_decoder`, `../vorbis_decoder`):
+
+```bash
+make mpega.library
+```
+
+---
+
+## License
+
+This project statically links **GPLv2** components (**FAAD2**, **liba52**) alongside BSD-licensed codecs (**libopus**, **Xiph Tremor**). Distribution of `mpega.library` is therefore governed by **GPLv2**. See [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md) and `LICENSES/` for full license texts.
