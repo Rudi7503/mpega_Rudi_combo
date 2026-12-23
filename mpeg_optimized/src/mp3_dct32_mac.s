@@ -641,179 +641,201 @@ _mp3_filterbank_18_asm:
             
 _mp3_synth_window_hq:
             movem.l d2-d7/a2-a6,-(sp)
-            suba.w  #64,sp              ; 16 pre-wrapped V row pointers (16 * 4 = 64B)
+            suba.w  #64,sp              ; 16 pre-wrapped V row pointers
             ; 11 regs (44B) + 64B + 4B ret = 112(sp)
-            movea.l 112(sp),a2          ; a2 = V_base (2048B ringbuffer)
-            move.l  116(sp),d2          ; d2 = vp_bytes (0..2046, multiple of 64)
-            movea.l 120(sp),a3          ; a3 = d_q14 base (512 shorts = 1024B)
-            movea.l 124(sp),a0          ; a0 = pcm_dst
-            move.l  128(sp),d7          ; d7 = stride_bytes (channels * 2)
+            movea.l 112(sp),a2          ; V_base (2048B ringbuffer)
+            move.l  116(sp),d2          ; vp_bytes (0..2046)
+            movea.l 120(sp),a3          ; d_q14 base (512 shorts = 1024B)
+            movea.l 124(sp),a0          ; pcm_dst
+            move.l  128(sp),d7          ; stride_bytes
+            movea.l d7,a4               ; a4 = stride_bytes
 
-            ; Precompute all 16 wrapped V row base pointers once (outside j loop!)
+            ; Precompute all 16 wrapped V row base pointers once
             move.l  #$000007FF,d5
             movea.l sp,a1
             moveq   #3,d1
 .pre_loop:
             and.l   d5,d2
-            lea     (a2,d2.l),a4
-            move.l  a4,(a1)+            ; even0
+            lea     (a2,d2.l),a5
+            move.l  a5,(a1)+            ; even0
             addi.l  #192,d2
             and.l   d5,d2
-            lea     (a2,d2.l),a4
-            move.l  a4,(a1)+            ; even1
+            lea     (a2,d2.l),a5
+            move.l  a5,(a1)+            ; even1
             addi.l  #64,d2
             and.l   d5,d2
-            lea     (a2,d2.l),a4
-            move.l  a4,(a1)+            ; odd0
+            lea     (a2,d2.l),a5
+            move.l  a5,(a1)+            ; odd0
             addi.l  #192,d2
             and.l   d5,d2
-            lea     (a2,d2.l),a4
-            move.l  a4,(a1)+            ; odd1
+            lea     (a2,d2.l),a5
+            move.l  a5,(a1)+            ; odd1
             addi.l  #64,d2
             dbf     d1,.pre_loop
 
-            ; Preload first 8 row pointers into nothing? Keep sp table in L1 cache (64B!)
-            move.l  #32767,a5
-            move.l  #-32768,a6
-            moveq   #0,d3               ; j_off = 0, 2, 4, ..., 62
-            moveq   #31,d6              ; 32 output samples
+            move.l  #32767,a5           ; +32767 clamp
+            move.l  #-32768,a6          ; -32768 clamp
+            moveq   #7,d3               ; 8 chunks of 4 samples = 32 output samples
 
-            ; Fast path check for mono (stride_bytes == 2)
-            cmpi.l  #2,d7
-            bne.w   .hq_strided
+.chunk_loop:
+            moveq   #0,d4               ; sum[j+0]
+            moveq   #0,d5               ; sum[j+1]
+            moveq   #0,d6               ; sum[j+2]
+            moveq   #0,d7               ; sum[j+3]
+            movea.l sp,a1               ; reset V row table pointer
+            move.l  a3,-(sp)            ; save chunk d_q14 base
+            moveq   #3,d2               ; 4 pairs x 4 taps = 16 taps
 
-.hq_mono_loop:
-            moveq   #0,d4               ; sum32 = 0
+.tap_pair:
+            ; --- even tap 0 (+) ---
+            movea.l (a1)+,a2
+            move.w  (a2)+,d0
+            move.w  (a2)+,d1
+            muls.w  (a3)+,d0
+            muls.w  (a3)+,d1
+            add.l   d0,d4
+            add.l   d1,d5
+            move.w  (a2)+,d0
+            move.w  (a2),d1
+            muls.w  (a3)+,d0
+            muls.w  (a3)+,d1
+            add.l   d0,d6
+            add.l   d1,d7
+            lea     56(a3),a3           ; +64 total (-8 from auto-inc)
+
+            ; --- even tap 1 (+) ---
+            movea.l (a1)+,a2
+            move.w  (a2)+,d0
+            move.w  (a2)+,d1
+            muls.w  (a3)+,d0
+            muls.w  (a3)+,d1
+            add.l   d0,d4
+            add.l   d1,d5
+            move.w  (a2)+,d0
+            move.w  (a2),d1
+            muls.w  (a3)+,d0
+            muls.w  (a3)+,d1
+            add.l   d0,d6
+            add.l   d1,d7
+            lea     56(a3),a3
+
+            ; --- odd tap 0 (-) ---
+            movea.l (a1)+,a2
+            move.w  (a2)+,d0
+            move.w  (a2)+,d1
+            muls.w  (a3)+,d0
+            muls.w  (a3)+,d1
+            sub.l   d0,d4
+            sub.l   d1,d5
+            move.w  (a2)+,d0
+            move.w  (a2),d1
+            muls.w  (a3)+,d0
+            muls.w  (a3)+,d1
+            sub.l   d0,d6
+            sub.l   d1,d7
+            lea     56(a3),a3
+
+            ; --- odd tap 1 (-) ---
+            movea.l (a1)+,a2
+            move.w  (a2)+,d0
+            move.w  (a2)+,d1
+            muls.w  (a3)+,d0
+            muls.w  (a3)+,d1
+            sub.l   d0,d4
+            sub.l   d1,d5
+            move.w  (a2)+,d0
+            move.w  (a2),d1
+            muls.w  (a3)+,d0
+            muls.w  (a3)+,d1
+            sub.l   d0,d6
+            sub.l   d1,d7
+            lea     56(a3),a3
+
+            dbf     d2,.tap_pair
+
+            movea.l (sp)+,a3            ; restore chunk d_q14 base
+            addq.l  #8,a3               ; advance d_q14 by 4 shorts (8 bytes)
+
+            ; Advance all 16 V row pointers by +8 bytes for next chunk
             movea.l sp,a1
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)+
+            addq.l  #8,(a1)
 
-            ; Pair 0
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  (a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  64(a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  128(a3),d0
-            sub.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  192(a3),d0
-            sub.l   d0,d4
-
-            ; Pair 1
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  256(a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  320(a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  384(a3),d0
-            sub.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  448(a3),d0
-            sub.l   d0,d4
-
-            ; Pair 2
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  512(a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  576(a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  640(a3),d0
-            sub.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  704(a3),d0
-            sub.l   d0,d4
-
-            ; Pair 3
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  768(a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  832(a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  896(a3),d0
-            sub.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  960(a3),d0
-            sub.l   d0,d4
-
-            addi.l  #512,d4
+            ; Wait - check stack offset: sp was popped above! Now use d0/d1 for rounding!
+            ; Round & shift Q27 -> Q15: (sum + 2048) >> 12
+            addi.l  #2048,d4
+            addi.l  #2048,d5
             asr.l   #8,d4
-            asr.l   #2,d4
+            asr.l   #8,d5
+            asr.l   #4,d4
+            asr.l   #4,d5
             cmp.l   a5,d4
-            ble.s   .m_hi
+            ble.s   .c0h
             move.l  a5,d4
-.m_hi:      cmp.l   a6,d4
-            bge.s   .m_lo
+.c0h:       cmp.l   a6,d4
+            bge.s   .c0l
             move.l  a6,d4
-.m_lo:      move.w  d4,(a0)+
-            addq.w  #2,d3
-            addq.l  #2,a3
-            dbf     d6,.hq_mono_loop
+.c0l:       cmp.l   a5,d5
+            ble.s   .c1h
+            move.l  a5,d5
+.c1h:       cmp.l   a6,d5
+            bge.s   .c1l
+            move.l  a6,d5
+.c1l:
+            addi.l  #2048,d6
+            addi.l  #2048,d7
+            asr.l   #8,d6
+            asr.l   #8,d7
+            asr.l   #4,d6
+            asr.l   #4,d7
+            cmp.l   a5,d6
+            ble.s   .c2h
+            move.l  a5,d6
+.c2h:       cmp.l   a6,d6
+            bge.s   .c2l
+            move.l  a6,d6
+.c2l:       cmp.l   a5,d7
+            ble.s   .c3h
+            move.l  a5,d7
+.c3h:       cmp.l   a6,d7
+            bge.s   .c3l
+            move.l  a6,d7
+.c3l:
+            cmpa.w  #2,a4
+            bne.s   .out_strided
+            move.w  d4,(a0)+
+            move.w  d5,(a0)+
+            move.w  d6,(a0)+
+            move.w  d7,(a0)+
+            dbf     d3,.chunk_loop
+            bra.s   .done
 
-            adda.w  #64,sp
-            movem.l (sp)+,d2-d7/a2-a6
-            rts
+.out_strided:
+            move.w  d4,(a0)
+            adda.l  a4,a0
+            move.w  d5,(a0)
+            adda.l  a4,a0
+            move.w  d6,(a0)
+            adda.l  a4,a0
+            move.w  d7,(a0)
+            adda.l  a4,a0
+            dbf     d3,.chunk_loop
 
-.hq_strided:
-            moveq   #0,d4
-            movea.l sp,a1
-            moveq   #3,d1
-.s_pair:
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  (a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  64(a3),d0
-            add.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  128(a3),d0
-            sub.l   d0,d4
-            movea.l (a1)+,a2
-            move.w  (a2,d3.w),d0
-            muls.w  192(a3),d0
-            sub.l   d0,d4
-            lea     256(a3),a3
-            dbf     d1,.s_pair
-            lea     -1022(a3),a3        ; back to +2 for next j
-            addi.l  #512,d4
-            asr.l   #8,d4
-            asr.l   #2,d4
-            cmp.l   a5,d4
-            ble.s   .s_hi
-            move.l  a5,d4
-.s_hi:      cmp.l   a6,d4
-            bge.s   .s_lo
-            move.l  a6,d4
-.s_lo:      move.w  d4,(a0)
-            adda.l  d7,a0
-            addq.w  #2,d3
-            dbf     d6,.hq_strided
-
+.done:
             adda.w  #64,sp
             movem.l (sp)+,d2-d7/a2-a6
             rts

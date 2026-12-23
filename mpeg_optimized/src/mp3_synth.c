@@ -319,17 +319,17 @@ static void init_synthesis_tables(void) {
     for (int p = 0; p < 4; p++) {
         for (int j = 0; j < 8; j++) {
             double ang_base = M_PI * ((double)j + 0.5) / 32.0;
-            dct32_even_e_lo_q27[p][j] = -(int32_t)(cos((double)(4 * p) * ang_base) * 134217728.0);
-            dct32_even_e_hi_q27[p][j] =  (int32_t)(cos((double)(16 + 4 * p) * ang_base) * 134217728.0);
-            dct32_even_o_lo_q27[p][j] = -(int32_t)(cos((double)(4 * p + 2) * ang_base) * 134217728.0);
-            dct32_even_o_hi_q27[p][j] =  (int32_t)(cos((double)(16 + 4 * p + 2) * ang_base) * 134217728.0);
+            dct32_even_e_lo_q27[p][j] = -(int32_t)(cos((double)(4 * p) * ang_base) * 536870912.0);
+            dct32_even_e_hi_q27[p][j] =  (int32_t)(cos((double)(16 + 4 * p) * ang_base) * 536870912.0);
+            dct32_even_o_lo_q27[p][j] = -(int32_t)(cos((double)(4 * p + 2) * ang_base) * 536870912.0);
+            dct32_even_o_hi_q27[p][j] =  (int32_t)(cos((double)(16 + 4 * p + 2) * ang_base) * 536870912.0);
         }
     }
     for (int p = 0; p < 8; p++) {
         for (int j = 0; j < 16; j++) {
             double ang_base = M_PI * ((double)j + 0.5) / 32.0;
-            dct32_odd_lo_q27[p][j]  = -(int32_t)(cos((double)(2 * p + 1) * ang_base) * 134217728.0);
-            dct32_odd_hi_q27[p][j]  =  (int32_t)(cos((double)(16 + 2 * p + 1) * ang_base) * 134217728.0);
+            dct32_odd_lo_q27[p][j]  = -(int32_t)(cos((double)(2 * p + 1) * ang_base) * 536870912.0);
+            dct32_odd_hi_q27[p][j]  =  (int32_t)(cos((double)(16 + 2 * p + 1) * ang_base) * 536870912.0);
         }
     }
     /* PMULH rounds toward minus infinity. For odd taps use -c and
