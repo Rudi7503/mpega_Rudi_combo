@@ -582,6 +582,89 @@ void mp3_synthesize_granule_bt_q18_ctx(MP3SynthState *st, int ch, const int32_t 
         init_synthesis_tables();
     }
 
+#ifndef MP3_USE_FAST_AMMX
+    int32_t time_samples_q16[18][32];
+    memset(time_samples_q16, 0, sizeof(time_samples_q16));
+    int bt_norm = (block_type >= 0 && block_type <= 3) ? block_type : 0;
+    uint32_t mask = st->ov_nonzero_mask[ch];
+    int s_limit = (nz_end + 17) / 18 + 1;
+    if (s_limit > NUM_SUBBANDS) s_limit = NUM_SUBBANDS;
+
+    if (bt_norm != 2) {
+        mask = mp3_imdct36_all_asm(in_q18, imdct_c0_q30, imdct_c1_q30,
+                                   sine_window_q31[bt_norm], st->overlap_q16[ch],
+                                   time_samples_q16, mask, s_limit);
+    } else {
+        for (int s = 0; s < NUM_SUBBANDS; s++) {
+            int32_t Y_q16[36];
+            int use_short = (!mixed_block_flag || s >= 2);
+            int win_idx = (mixed_block_flag && s < 2) ? 0 : bt_norm;
+            const int32_t *in_s = in_q18[s];
+            int32_t nz = 0;
+            if (s < s_limit) {
+                for (int k = 0; k < 18; k++) nz |= in_s[k];
+            }
+            if (nz == 0) {
+                uint32_t bit = 1U << s;
+                if (!(mask & bit)) {
+                    if (s + 1 >= s_limit && (mask >> (s + 1)) == 0) break;
+                    continue;
+                }
+                mask &= ~bit;
+                int32_t *ov = st->overlap_q16[ch][s];
+                if (s & 1) {
+                    for (int i = 0; i < 18; i++) {
+                        int32_t val = ov[i];
+                        time_samples_q16[i][s] = (i & 1) ? -val : val;
+                        ov[i] = 0;
+                    }
+                } else {
+                    for (int i = 0; i < 18; i++) {
+                        time_samples_q16[i][s] = ov[i];
+                        ov[i] = 0;
+                    }
+                }
+                continue;
+            }
+            mask |= (1U << s);
+            if (use_short) {
+                memset(Y_q16, 0, sizeof(Y_q16));
+                mp3_imdct12_mac(in_s, imdct12_win_c0_q30, imdct12_win_c1_q30, Y_q16);
+                int32_t *ov = st->overlap_q16[ch][s];
+                if (s & 1) {
+                    for (int i = 0; i < 18; i++) {
+                        int32_t val = Y_q16[i] + ov[i];
+                        time_samples_q16[i][s] = (i & 1) ? -val : val;
+                        ov[i] = Y_q16[i + 18];
+                    }
+                } else {
+                    for (int i = 0; i < 18; i++) {
+                        time_samples_q16[i][s] = Y_q16[i] + ov[i];
+                        ov[i] = Y_q16[i + 18];
+                    }
+                }
+            } else {
+                mp3_imdct36_win_ov_mac(in_s, imdct_c0_q30, imdct_c1_q30,
+                                       sine_window_q31[win_idx],
+                                       st->overlap_q16[ch][s], &time_samples_q16[0][s], s & 1);
+            }
+        }
+    }
+    st->ov_nonzero_mask[ch] = mask;
+    {
+        const int32_t *const cos_ptrs[6] = {
+            &dct32_even_e_lo_q27[0][0],
+            &dct32_even_e_hi_q27[0][0],
+            &dct32_even_o_lo_q27[0][0],
+            &dct32_even_o_hi_q27[0][0],
+            &dct32_odd_lo_q27[0][0],
+            &dct32_odd_hi_q27[0][0]
+        };
+        mp3_filterbank_18_asm(time_samples_q16, st->V_delay[ch], &st->V_pos[ch], D_q14, pcm_ch_out, 1, cos_ptrs);
+    }
+    return;
+#else
+
     int16_t time_samples_q11[18][32] __attribute__((aligned(8)));
     mp3_zero_ammx(time_samples_q11, 36); /* 36 * 32B = 1152B via AMMX */
     int bt_norm = (block_type >= 0 && block_type <= 3) ? block_type : 0;
@@ -660,6 +743,7 @@ void mp3_synthesize_granule_bt_q18_ctx(MP3SynthState *st, int ch, const int32_t 
     st->ov_nonzero_mask[ch] = mask;
 
     mp3_filterbank_18_ammx(time_samples_q11, st->V_delay[ch], &st->V_pos[ch], window_ammx, pcm_ch_out, 1, dct32_ammx_q15);
+#endif
 }
 
 void mp3_synth_filterbank_18_ctx(MP3SynthState *st, int ch, int16_t samples_q12[18][32],

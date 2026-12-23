@@ -91,5 +91,8 @@ mpega.library: $(COMBO_OBJS) $(MP3_OBJS) $(AAC_OBJS) $(OPUS_OBJS) $(VORBIS_OBJS)
 mpega_test_client: src/mpega_test_client.c
 	$(CC) $(APP_CFLAGS) -o $@ $< -lm
 
+mp3only: $(MP3_DIR)/src/mpega_lib.lib.o src/lib_compat.lib.o $(MP3_OBJS)
+	$(CC) $(LIB_CFLAGS) -o mpega_mp3only.library $(MP3_DIR)/src/mpega_lib.lib.o src/lib_compat.lib.o $(MP3_OBJS) -lm
+
 clean:
 	rm -f $(COMBO_OBJS) mpega.library mpega_Rudi.library mpega_test_client

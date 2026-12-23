@@ -613,282 +613,19 @@ _mp3_filterbank_18_asm:
             addq.l  #4,d4
             dbf     d5,.fb_odd
 
-            ; --- 3. AMMX 512-tap Direct Window (16 E-registers e0..e15, 8 chunks parallel!) ---
-            movea.l 276(sp),a2          ; V_base
-            move.l  192(sp),d3          ; vp
-            add.l   d3,d3               ; d3 = vp_bytes (64-byte aligned, no intra-chunk wrap!)
-            movea.l 284(sp),a4          ; d_q14
-            move.l  #$000007FF,d5
-            peor    e8,e8,e8
-            peor    e9,e9,e9
-            peor    e10,e10,e10
-            peor    e11,e11,e11
-            peor    e12,e12,e12
-            peor    e13,e13,e13
-            peor    e14,e14,e14
-            peor    e15,e15,e15
-
-            moveq   #3,d1
-.fb_pair:
-            ; --- Even tap 0 (add) ---
-            and.l   d5,d3
-            lea     (a2,d3.l),a0
-            load    (a0),e0
-            load    8(a0),e1
-            load    16(a0),e2
-            load    24(a0),e3
-            pmulh   (a4),e0,e4
-            pmulh   8(a4),e1,e5
-            pmulh   16(a4),e2,e6
-            pmulh   24(a4),e3,e7
-            paddw   e4,e8,e8
-            paddw   e5,e9,e9
-            paddw   e6,e10,e10
-            paddw   e7,e11,e11
-            load    32(a0),e0
-            load    40(a0),e1
-            load    48(a0),e2
-            load    56(a0),e3
-            pmulh   32(a4),e0,e4
-            pmulh   40(a4),e1,e5
-            pmulh   48(a4),e2,e6
-            pmulh   56(a4),e3,e7
-            paddw   e4,e12,e12
-            paddw   e5,e13,e13
-            paddw   e6,e14,e14
-            paddw   e7,e15,e15
-
-            ; --- Even tap 1 (add) ---
-            addi.l  #192,d3
-            and.l   d5,d3
-            lea     (a2,d3.l),a0
-            lea     64(a4),a4
-            load    (a0),e0
-            load    8(a0),e1
-            load    16(a0),e2
-            load    24(a0),e3
-            pmulh   (a4),e0,e4
-            pmulh   8(a4),e1,e5
-            pmulh   16(a4),e2,e6
-            pmulh   24(a4),e3,e7
-            paddw   e4,e8,e8
-            paddw   e5,e9,e9
-            paddw   e6,e10,e10
-            paddw   e7,e11,e11
-            load    32(a0),e0
-            load    40(a0),e1
-            load    48(a0),e2
-            load    56(a0),e3
-            pmulh   32(a4),e0,e4
-            pmulh   40(a4),e1,e5
-            pmulh   48(a4),e2,e6
-            pmulh   56(a4),e3,e7
-            paddw   e4,e12,e12
-            paddw   e5,e13,e13
-            paddw   e6,e14,e14
-            paddw   e7,e15,e15
-
-            ; --- Odd tap 0 (sub) ---
-            addi.l  #64,d3
-            and.l   d5,d3
-            lea     (a2,d3.l),a0
-            lea     64(a4),a4
-            load    (a0),e0
-            load    8(a0),e1
-            load    16(a0),e2
-            load    24(a0),e3
-            pmulh   (a4),e0,e4
-            pmulh   8(a4),e1,e5
-            pmulh   16(a4),e2,e6
-            pmulh   24(a4),e3,e7
-            psubw   e4,e8,e8
-            psubw   e5,e9,e9
-            psubw   e6,e10,e10
-            psubw   e7,e11,e11
-            load    32(a0),e0
-            load    40(a0),e1
-            load    48(a0),e2
-            load    56(a0),e3
-            pmulh   32(a4),e0,e4
-            pmulh   40(a4),e1,e5
-            pmulh   48(a4),e2,e6
-            pmulh   56(a4),e3,e7
-            psubw   e4,e12,e12
-            psubw   e5,e13,e13
-            psubw   e6,e14,e14
-            psubw   e7,e15,e15
-
-            ; --- Odd tap 1 (sub) ---
-            addi.l  #192,d3
-            and.l   d5,d3
-            lea     (a2,d3.l),a0
-            lea     64(a4),a4
-            load    (a0),e0
-            load    8(a0),e1
-            load    16(a0),e2
-            load    24(a0),e3
-            pmulh   (a4),e0,e4
-            pmulh   8(a4),e1,e5
-            pmulh   16(a4),e2,e6
-            pmulh   24(a4),e3,e7
-            psubw   e4,e8,e8
-            psubw   e5,e9,e9
-            psubw   e6,e10,e10
-            psubw   e7,e11,e11
-            load    32(a0),e0
-            load    40(a0),e1
-            load    48(a0),e2
-            load    56(a0),e3
-            pmulh   32(a4),e0,e4
-            pmulh   40(a4),e1,e5
-            pmulh   48(a4),e2,e6
-            pmulh   56(a4),e3,e7
-            psubw   e4,e12,e12
-            psubw   e5,e13,e13
-            psubw   e6,e14,e14
-            psubw   e7,e15,e15
-
-            addi.l  #64,d3
-            lea     64(a4),a4
-            dbf     d1,.fb_pair
-
-            lea     128(sp),a1
-            store   e8,(a1)+
-            store   e9,(a1)+
-            store   e10,(a1)+
-            store   e11,(a1)+
-            store   e12,(a1)+
-            store   e13,(a1)+
-            store   e14,(a1)+
-            store   e15,(a1)+
-
-            ; --- 4. Shift << 6, Clamp, Scatter Store ---
-            ; Verstecke Store-to-Load-Stall auf 128(sp) durch Vorziehen der Pointer-Updates
-            movea.l 200(sp),a0          ; aktuelles pcm_dst laden
+                        ; --- 3. Full 16-bit precision 512-tap Direct Window (32-bit Q25 -> round >> 10) ---
+            move.l  212(sp),-(sp)       ; stride_bytes
+            move.l  204(sp),-(sp)       ; pcm_dst (shifted +4)
+            move.l  292(sp),-(sp)       ; d_q14 (shifted +8)
+            move.l  204(sp),d3          ; vp (shifted +12)
+            add.l   d3,d3               ; vp_bytes
+            move.l  d3,-(sp)
+            move.l  292(sp),-(sp)       ; V_base (shifted +16)
+            bsr.w   _mp3_synth_window_hq
+            lea     20(sp),sp
             move.l  208(sp),d0          ; pcm_stride
-            add.l   d0,200(sp)          ; naechstes pcm_dst vorausberechnen
-            addi.l  #128,196(sp)        ; naechstes in_ptr vorausberechnen
-            lea     128(sp),a1
-            move.l  212(sp),d6          ; stride_bytes
-            move.l  #32767,d7
-            movea.l #-32768,a5
-            moveq   #7,d1
-            cmpi.l  #2,d6
-            bne.s   .fb_out
-.fb_out_mono:
-            ; 1-Branch 16-Bit Range-Check mit Fusing (move.w d0,d2 + addi.w #512,d2)
-            move.w  (a1)+,d0
-            move.w  d0,d2
-            addi.w  #512,d2
-            cmpi.w  #1023,d2
-            bhi.s   .fbm_c0
-            asl.w   #6,d0
-.fbm_s0:    move.w  d0,(a0)+
-
-            move.w  (a1)+,d0
-            move.w  d0,d2
-            addi.w  #512,d2
-            cmpi.w  #1023,d2
-            bhi.s   .fbm_c1
-            asl.w   #6,d0
-.fbm_s1:    move.w  d0,(a0)+
-
-            move.w  (a1)+,d0
-            move.w  d0,d2
-            addi.w  #512,d2
-            cmpi.w  #1023,d2
-            bhi.s   .fbm_c2
-            asl.w   #6,d0
-.fbm_s2:    move.w  d0,(a0)+
-
-            move.w  (a1)+,d0
-            move.w  d0,d2
-            addi.w  #512,d2
-            cmpi.w  #1023,d2
-            bhi.s   .fbm_c3
-            asl.w   #6,d0
-.fbm_s3:    move.w  d0,(a0)+
-            dbra.l  d1,.fb_out_mono
-            bra.w   .fb_next_t
-
-.fbm_c0:    tst.w   d0
-            spl     d2
-            move.w  d7,d0
-            tst.b   d2
-            bne.s   .fbm_s0
-            move.w  a5,d0
-            bra.s   .fbm_s0
-.fbm_c1:    tst.w   d0
-            spl     d2
-            move.w  d7,d0
-            tst.b   d2
-            bne.s   .fbm_s1
-            move.w  a5,d0
-            bra.s   .fbm_s1
-.fbm_c2:    tst.w   d0
-            spl     d2
-            move.w  d7,d0
-            tst.b   d2
-            bne.s   .fbm_s2
-            move.w  a5,d0
-            bra.s   .fbm_s2
-.fbm_c3:    tst.w   d0
-            spl     d2
-            move.w  d7,d0
-            tst.b   d2
-            bne.s   .fbm_s3
-            move.w  a5,d0
-            bra.s   .fbm_s3
-.fb_out:
-            move.w  (a1)+,d0
-            ext.l   d0
-            asl.l   #6,d0
-            cmp.l   d7,d0
-            ble.s   .fboh0
-            move.l  d7,d0
-.fboh0:     cmp.l   a5,d0
-            bge.s   .fbol0
-            move.l  a5,d0
-.fbol0:     move.w  d0,(a0)
-            adda.l  d6,a0
-
-            move.w  (a1)+,d0
-            ext.l   d0
-            asl.l   #6,d0
-            cmp.l   d7,d0
-            ble.s   .fboh1
-            move.l  d7,d0
-.fboh1:     cmp.l   a5,d0
-            bge.s   .fbol1
-            move.l  a5,d0
-.fbol1:     move.w  d0,(a0)
-            adda.l  d6,a0
-
-            move.w  (a1)+,d0
-            ext.l   d0
-            asl.l   #6,d0
-            cmp.l   d7,d0
-            ble.s   .fboh2
-            move.l  d7,d0
-.fboh2:     cmp.l   a5,d0
-            bge.s   .fbol2
-            move.l  a5,d0
-.fbol2:     move.w  d0,(a0)
-            adda.l  d6,a0
-
-            move.w  (a1)+,d0
-            ext.l   d0
-            asl.l   #6,d0
-            cmp.l   d7,d0
-            ble.s   .fboh3
-            move.l  d7,d0
-.fboh3:     cmp.l   a5,d0
-            bge.s   .fbol3
-            move.l  a5,d0
-.fbol3:     move.w  d0,(a0)
-            adda.l  d6,a0
-
-            dbf     d1,.fb_out
+            add.l   d0,200(sp)          ; next pcm_dst
+            addi.l  #128,196(sp)        ; next in_ptr
 
 .fb_next_t:
             ; --- 5. Loop 18 times (in_ptr & pcm_dst wurden bereits vor .fb_out_mono aktualisiert) ---
@@ -899,6 +636,185 @@ _mp3_filterbank_18_asm:
             move.l  192(sp),(a0)        ; *v_pos_ptr = vp
 
             adda.w  #224,sp
+            movem.l (sp)+,d2-d7/a2-a6
+            rts
+            
+_mp3_synth_window_hq:
+            movem.l d2-d7/a2-a6,-(sp)
+            suba.w  #64,sp              ; 16 pre-wrapped V row pointers (16 * 4 = 64B)
+            ; 11 regs (44B) + 64B + 4B ret = 112(sp)
+            movea.l 112(sp),a2          ; a2 = V_base (2048B ringbuffer)
+            move.l  116(sp),d2          ; d2 = vp_bytes (0..2046, multiple of 64)
+            movea.l 120(sp),a3          ; a3 = d_q14 base (512 shorts = 1024B)
+            movea.l 124(sp),a0          ; a0 = pcm_dst
+            move.l  128(sp),d7          ; d7 = stride_bytes (channels * 2)
+
+            ; Precompute all 16 wrapped V row base pointers once (outside j loop!)
+            move.l  #$000007FF,d5
+            movea.l sp,a1
+            moveq   #3,d1
+.pre_loop:
+            and.l   d5,d2
+            lea     (a2,d2.l),a4
+            move.l  a4,(a1)+            ; even0
+            addi.l  #192,d2
+            and.l   d5,d2
+            lea     (a2,d2.l),a4
+            move.l  a4,(a1)+            ; even1
+            addi.l  #64,d2
+            and.l   d5,d2
+            lea     (a2,d2.l),a4
+            move.l  a4,(a1)+            ; odd0
+            addi.l  #192,d2
+            and.l   d5,d2
+            lea     (a2,d2.l),a4
+            move.l  a4,(a1)+            ; odd1
+            addi.l  #64,d2
+            dbf     d1,.pre_loop
+
+            ; Preload first 8 row pointers into nothing? Keep sp table in L1 cache (64B!)
+            move.l  #32767,a5
+            move.l  #-32768,a6
+            moveq   #0,d3               ; j_off = 0, 2, 4, ..., 62
+            moveq   #31,d6              ; 32 output samples
+
+            ; Fast path check for mono (stride_bytes == 2)
+            cmpi.l  #2,d7
+            bne.w   .hq_strided
+
+.hq_mono_loop:
+            moveq   #0,d4               ; sum32 = 0
+            movea.l sp,a1
+
+            ; Pair 0
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  (a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  64(a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  128(a3),d0
+            sub.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  192(a3),d0
+            sub.l   d0,d4
+
+            ; Pair 1
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  256(a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  320(a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  384(a3),d0
+            sub.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  448(a3),d0
+            sub.l   d0,d4
+
+            ; Pair 2
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  512(a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  576(a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  640(a3),d0
+            sub.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  704(a3),d0
+            sub.l   d0,d4
+
+            ; Pair 3
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  768(a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  832(a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  896(a3),d0
+            sub.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  960(a3),d0
+            sub.l   d0,d4
+
+            addi.l  #512,d4
+            asr.l   #8,d4
+            asr.l   #2,d4
+            cmp.l   a5,d4
+            ble.s   .m_hi
+            move.l  a5,d4
+.m_hi:      cmp.l   a6,d4
+            bge.s   .m_lo
+            move.l  a6,d4
+.m_lo:      move.w  d4,(a0)+
+            addq.w  #2,d3
+            addq.l  #2,a3
+            dbf     d6,.hq_mono_loop
+
+            adda.w  #64,sp
+            movem.l (sp)+,d2-d7/a2-a6
+            rts
+
+.hq_strided:
+            moveq   #0,d4
+            movea.l sp,a1
+            moveq   #3,d1
+.s_pair:
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  (a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  64(a3),d0
+            add.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  128(a3),d0
+            sub.l   d0,d4
+            movea.l (a1)+,a2
+            move.w  (a2,d3.w),d0
+            muls.w  192(a3),d0
+            sub.l   d0,d4
+            lea     256(a3),a3
+            dbf     d1,.s_pair
+            lea     -1022(a3),a3        ; back to +2 for next j
+            addi.l  #512,d4
+            asr.l   #8,d4
+            asr.l   #2,d4
+            cmp.l   a5,d4
+            ble.s   .s_hi
+            move.l  a5,d4
+.s_hi:      cmp.l   a6,d4
+            bge.s   .s_lo
+            move.l  a6,d4
+.s_lo:      move.w  d4,(a0)
+            adda.l  d7,a0
+            addq.w  #2,d3
+            dbf     d6,.hq_strided
+
+            adda.w  #64,sp
             movem.l (sp)+,d2-d7/a2-a6
             rts
             end
