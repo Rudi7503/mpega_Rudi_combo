@@ -353,7 +353,38 @@ static int ogg_scan_page_from(InternalStream *ist, LONG pos, LONG *out_pos, uint
     return found;
 }
 
-/* ---- Streaming Ogg-Opus reader ---- */
+static int ogg_next_packet_skip(InternalStream *ist, int *out_len)
+{
+    int pkt_len = 0;
+    for (;;) {
+        if (ist->ogg_seg_idx >= ist->ogg_seg_cnt) {
+            if (!ensure_in_buf(ist, 27)) return 0;
+            const uint8_t *h = ist->in_buf + ist->in_pos;
+            if (h[0] != 'O' || h[1] != 'g' || h[2] != 'g' || h[3] != 'S') {
+                return 0;
+            }
+            int nsegs = h[26];
+            if (!ensure_in_buf(ist, 27 + nsegs)) return 0;
+            h = ist->in_buf + ist->in_pos;
+            memcpy(ist->ogg_seg_tbl, h + 27, (size_t)nsegs);
+            ist->in_pos += 27 + nsegs;
+            ist->ogg_seg_cnt = nsegs;
+            ist->ogg_seg_idx = 0;
+        }
+        int seg = ist->ogg_seg_tbl[ist->ogg_seg_idx++];
+        if (seg > 0) {
+            if (!ensure_in_buf(ist, seg)) return 0;
+            ist->in_pos += seg;
+            pkt_len += seg;
+        }
+        if (seg < 255) {
+            if (out_len) *out_len = pkt_len;
+            return 1;
+        }
+    }
+}
+
+/* ---- Streaming Ogg-Opus / Ogg-Vorbis reader ---- */
 static int ogg_next_packet(InternalStream *ist, uint8_t *out_pkt, int *out_len)
 {
     int pkt_len = 0;
@@ -582,20 +613,39 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
                 LIB_MPEGA_close(pb, &ist->pub);
                 return NULL;
             }
-            /* Comment & Setup headers (packets 1 and 2) */
-            for (int hi = 0; hi < 2; hi++) {
-                if (!ogg_next_packet(ist, ist->opus_pkt, &pkt_len)) {
-                    LIB_MPEGA_close(pb, &ist->pub);
-                    return NULL;
-                }
+            /* Comment header (packet 1): skip arbitrarily large packets (e.g. embedded cover art) */
+            if (!ogg_next_packet_skip(ist, NULL)) {
+                LIB_MPEGA_close(pb, &ist->pub);
+                return NULL;
+            }
+            {
+                static const uint8_t empty_comment[16] = {
+                    0x03, 'v','o','r','b','i','s',
+                    0,0,0,0, /* vendor len = 0 */
+                    0,0,0,0, /* comment count = 0 */
+                    0x01     /* framing bit */
+                };
                 memset(&op, 0, sizeof(op));
-                op.packet = ist->opus_pkt;
-                op.bytes  = pkt_len;
+                op.packet   = (unsigned char *)empty_comment;
+                op.bytes    = sizeof(empty_comment);
                 op.packetno = ist->vorbis_pktno++;
                 if (vorbis_synthesis_headerin(&ist->vorbis_vi, &ist->vorbis_vc, &op) < 0) {
                     LIB_MPEGA_close(pb, &ist->pub);
                     return NULL;
                 }
+            }
+            /* Setup header (packet 2) */
+            if (!ogg_next_packet(ist, ist->opus_pkt, &pkt_len)) {
+                LIB_MPEGA_close(pb, &ist->pub);
+                return NULL;
+            }
+            memset(&op, 0, sizeof(op));
+            op.packet   = ist->opus_pkt;
+            op.bytes    = pkt_len;
+            op.packetno = ist->vorbis_pktno++;
+            if (vorbis_synthesis_headerin(&ist->vorbis_vi, &ist->vorbis_vc, &op) < 0) {
+                LIB_MPEGA_close(pb, &ist->pub);
+                return NULL;
             }
             if (vorbis_synthesis_init(&ist->vorbis_vd, &ist->vorbis_vi) != 0 ||
                 vorbis_block_init(&ist->vorbis_vd, &ist->vorbis_vb) != 0) {
@@ -656,8 +706,8 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
         ist->opus_preskip = (uint16_t)ist->opus_pkt[10] | ((uint16_t)ist->opus_pkt[11] << 8);
         ist->opus_skip_rem = ist->opus_preskip;
 
-        /* Consume OpusTags packet */
-        if (!ogg_next_packet(ist, ist->opus_pkt, &pkt_len)) {
+        /* Consume OpusTags packet (skip arbitrarily large packets safely) */
+        if (!ogg_next_packet_skip(ist, NULL)) {
             LIB_MPEGA_close(pb, &ist->pub);
             return NULL;
         }
