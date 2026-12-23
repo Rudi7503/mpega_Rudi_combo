@@ -53,18 +53,22 @@ See [COMPATIBILITY.md](COMPATIBILITY.md) for exact behavioral differences compar
 
 ## Building
 
-Requires ApolloCrossDev (`m68k-amigaos-gcc` 6.50 + `vasmm68k_mot`).
+Requires ApolloCrossDev (`m68k-amigaos-gcc` 6.50 + `vasmm68k_mot`). **All 6 decoders are now vendored under `third_party/`**, so the repository builds completely from source with zero external directories.
 
-### Standalone MP3/MP2-only build (no sibling directories needed)
+### Full 6-codec build (`mpega.library`)
+```bash
+make mpega.library
+```
+
+### Standalone MP3/MP2-only build (`mpega_mp3only.library`)
 ```bash
 make mp3only
 ```
-Produces `mpega_mp3only.library` (`~109 KB`).
 
-### Full 6-codec build (`mpega.library`)
-Requires the four external sibling decoder directories (`../aac_decoder`, `../opus_decoder`, `../ac3_decoder`, `../vorbis_decoder`), which are not included in this repository:
+### Custom toolchain paths
+If your cross-compiler is installed in a different location, override `CC` and `AS`:
 ```bash
-make mpega.library
+make CC=/path/to/m68k-amigaos-gcc AS=/path/to/vasmm68k_mot mpega.library
 ```
 
 ---
