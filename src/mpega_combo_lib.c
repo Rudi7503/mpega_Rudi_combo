@@ -1,6 +1,6 @@
 /*
  * mpega_combo_lib.c - Combined Drop-In AmigaOS mpega.library (68080)
- * Supports MP3, MP2, AAC (ADTS), and Ogg-Opus with automatic header detection.
+ * Supports MP3, MP2, AAC (ADTS), Ogg-Opus, Ogg-Vorbis, and AC-3 with automatic header detection.
  */
 
 #include <exec/types.h>
@@ -19,15 +19,16 @@
 #include "mp3_def.h"
 #include "neaacdec.h"
 #include "opus.h"
+#include "ivorbiscodec.h"
 #include "config.h"
 #include "a52.h"
 
 #define REG(reg, arg) arg __asm(#reg)
 
 #define LIB_VERSION  2
-#define LIB_REVISION 6
+#define LIB_REVISION 7
 #define LIB_NAME     "mpega.library"
-#define LIB_ID       "mpega 2.6 (19.12.26) [68080 MP3+MP2+AAC+Opus+AC3]\r\n"
+#define LIB_ID       "mpega 2.7 (23.12.26) [68080 MP3+MP2+AAC+Opus+Vorbis+AC3]\r\n"
 
 struct PrivateBase {
     struct Library pv_Lib;
@@ -50,8 +51,9 @@ extern void  mp3_ms_stereo_mac(int32_t *left_q18, int32_t *right_q18, int count)
 #define IN_BUF_SIZE 16384
 #define FMT_MP3  0
 #define FMT_AAC  1
-#define FMT_OPUS 2
-#define FMT_AC3  3
+#define FMT_OPUS   2
+#define FMT_AC3    3
+#define FMT_VORBIS 4
 
 typedef struct {
     MPEGA_STREAM  pub;
@@ -96,10 +98,18 @@ typedef struct {
     uint8_t       ogg_seg_tbl[255];
     int           ogg_seg_cnt;
     int           ogg_seg_idx;
-    uint8_t       opus_pkt[8192];
+    uint8_t       opus_pkt[16384];
     int16_t       opus_pcm[5760 * 2];
     int           opus_ring_pos;
     int           opus_ring_len;
+
+    /* Ogg-Vorbis state (Tremor integer-only) */
+    vorbis_info       vorbis_vi;
+    vorbis_comment    vorbis_vc;
+    vorbis_dsp_state  vorbis_vd;
+    vorbis_block      vorbis_vb;
+    int               vorbis_init;
+    ogg_int64_t       vorbis_pktno;
 
     /* AC-3 state */
     a52_state_t  *ac3_dec;
@@ -540,11 +550,96 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
 
     const uint8_t *p = ist->in_buf + ist->in_pos;
 
-    /* 1. Check Ogg-Opus ("OggS") */
+    /* 1. Check Ogg-Opus / Ogg-Vorbis ("OggS") */
     if (p[0] == 'O' && p[1] == 'g' && p[2] == 'g' && p[3] == 'S') {
         int pkt_len = 0;
-        if (!ogg_next_packet(ist, ist->opus_pkt, &pkt_len) ||
-            pkt_len < 19 || memcmp(ist->opus_pkt, "OpusHead", 8) != 0) {
+        if (!ogg_next_packet(ist, ist->opus_pkt, &pkt_len)) {
+            LIB_MPEGA_close(pb, &ist->pub);
+            return NULL;
+        }
+        /* 1b. Ogg-Vorbis ("\x01vorbis") */
+        if (pkt_len >= 7 && ist->opus_pkt[0] == 1 && memcmp(ist->opus_pkt + 1, "vorbis", 6) == 0) {
+            ogg_packet op;
+            vorbis_info_init(&ist->vorbis_vi);
+            vorbis_comment_init(&ist->vorbis_vc);
+            ist->vorbis_init = 1;
+            ist->vorbis_pktno = 0;
+
+            memset(&op, 0, sizeof(op));
+            op.packet = ist->opus_pkt;
+            op.bytes  = pkt_len;
+            op.b_o_s  = 1;
+            op.packetno = ist->vorbis_pktno++;
+            if (vorbis_synthesis_headerin(&ist->vorbis_vi, &ist->vorbis_vc, &op) < 0) {
+                LIB_MPEGA_close(pb, &ist->pub);
+                return NULL;
+            }
+            /* Comment & Setup headers (packets 1 and 2) */
+            for (int hi = 0; hi < 2; hi++) {
+                if (!ogg_next_packet(ist, ist->opus_pkt, &pkt_len)) {
+                    LIB_MPEGA_close(pb, &ist->pub);
+                    return NULL;
+                }
+                memset(&op, 0, sizeof(op));
+                op.packet = ist->opus_pkt;
+                op.bytes  = pkt_len;
+                op.packetno = ist->vorbis_pktno++;
+                if (vorbis_synthesis_headerin(&ist->vorbis_vi, &ist->vorbis_vc, &op) < 0) {
+                    LIB_MPEGA_close(pb, &ist->pub);
+                    return NULL;
+                }
+            }
+            if (vorbis_synthesis_init(&ist->vorbis_vd, &ist->vorbis_vi) != 0 ||
+                vorbis_block_init(&ist->vorbis_vd, &ist->vorbis_vb) != 0) {
+                LIB_MPEGA_close(pb, &ist->pub);
+                return NULL;
+            }
+            ist->vorbis_init = 2;
+            ist->opus_data_start = ist->file_pos - (ist->in_len - ist->in_pos);
+
+            int vch = ist->vorbis_vi.channels;
+            if (vch < 1) vch = 1;
+            if (vch > 2) vch = 2;
+            long vrate = ist->vorbis_vi.rate;
+            if (vrate <= 0) vrate = 44100;
+            long vbr = (ist->vorbis_vi.bitrate_nominal > 0) ? (ist->vorbis_vi.bitrate_nominal / 1000) : 128;
+
+            ULONG v_ms_dur = (ist->stream_size > 0 && vbr > 0) ? (ULONG)((uint32_t)ist->stream_size * 8UL / (uint32_t)vbr) : 0UL;
+            if (ist->stream_size > ist->opus_data_start + 64) {
+                LONG tail_pos = ist->stream_size - 8192;
+                if (tail_pos < ist->opus_data_start) tail_pos = ist->opus_data_start;
+                LONG lp = 0;
+                uint64_t lg = 0;
+                if (ogg_scan_page_from(ist, tail_pos, &lp, &lg, 1) && lg > 0) {
+                    ist->opus_total_granule = lg;
+                    v_ms_dur = (ULONG)(lg * 1000ULL / (uint64_t)vrate);
+                }
+                stream_seek_raw(ist, ist->opus_data_start);
+                ist->file_pos = ist->opus_data_start;
+                ist->in_pos = 0;
+                ist->in_len = 0;
+                ist->eof = 0;
+                ist->ogg_seg_cnt = 0;
+                ist->ogg_seg_idx = 0;
+            }
+
+            ist->fmt               = FMT_VORBIS;
+            ist->force_mono        = (ctrl && ctrl->layer_3.force_mono) ? 1 : 0;
+            ist->pub.norm          = 1;
+            ist->pub.layer         = 3;
+            ist->pub.mode          = (vch == 1) ? MPEGA_MODE_MONO : MPEGA_MODE_STEREO;
+            ist->pub.bitrate       = (WORD)vbr;
+            ist->pub.frequency     = (LONG)vrate;
+            ist->pub.channels      = (WORD)vch;
+            ist->pub.ms_duration   = v_ms_dur;
+            ist->pub.dec_channels  = (ist->force_mono || vch == 1) ? 1 : 2;
+            ist->pub.dec_quality   = 2;
+            ist->pub.dec_frequency = (LONG)vrate;
+            ist->pub.handle        = ist;
+            return &ist->pub;
+        }
+        /* 1a. Ogg-Opus ("OpusHead") */
+        if (pkt_len < 19 || memcmp(ist->opus_pkt, "OpusHead", 8) != 0) {
             LIB_MPEGA_close(pb, &ist->pub);
             return NULL;
         }
@@ -756,6 +851,15 @@ void LIB_MPEGA_close(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms))
     (void)pb;
     if (!ms) return;
     InternalStream *ist = (InternalStream *)ms;
+    if (ist->vorbis_init == 2) {
+        vorbis_block_clear(&ist->vorbis_vb);
+        vorbis_dsp_clear(&ist->vorbis_vd);
+    }
+    if (ist->vorbis_init >= 1) {
+        vorbis_comment_clear(&ist->vorbis_vc);
+        vorbis_info_clear(&ist->vorbis_vi);
+        ist->vorbis_init = 0;
+    }
     if (ist->ac3_dec)  { a52_free(ist->ac3_dec); ist->ac3_dec = NULL; }
     if (ist->opus_dec) { opus_decoder_destroy(ist->opus_dec); ist->opus_dec = NULL; }
     if (ist->aac_dec)  { NeAACDecClose(ist->aac_dec); ist->aac_dec = NULL; }
@@ -836,6 +940,58 @@ LONG LIB_MPEGA_decode_frame(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREA
         }
         ist->samples_played += (ULONG)out_n;
         return (out_n > 0) ? (LONG)out_n : MPEGA_ERR_EOF;
+    }
+
+    if (ist->fmt == FMT_VORBIS) {
+        ogg_int32_t **vpcm = NULL;
+        int avail;
+        while ((avail = vorbis_synthesis_pcmout(&ist->vorbis_vd, &vpcm)) <= 0) {
+            int pkt_len = 0;
+            if (!ogg_next_packet(ist, ist->opus_pkt, &pkt_len)) return MPEGA_ERR_EOF;
+            if (pkt_len <= 0) continue;
+            ogg_packet op;
+            memset(&op, 0, sizeof(op));
+            op.packet   = ist->opus_pkt;
+            op.bytes    = pkt_len;
+            op.packetno = ist->vorbis_pktno++;
+            if (vorbis_synthesis(&ist->vorbis_vb, &op) == 0) {
+                vorbis_synthesis_blockin(&ist->vorbis_vd, &ist->vorbis_vb);
+            }
+        }
+        int out_n = (avail > MPEGA_PCM_SIZE) ? MPEGA_PCM_SIZE : avail;
+        int vch = ist->vorbis_vi.channels;
+        WORD *out_l = pcm[0];
+        WORD *out_r = (ist->pub.dec_channels > 1 && pcm[1]) ? pcm[1] : NULL;
+        if (out_r && vch >= 2) {
+            ogg_int32_t *sl = vpcm[0];
+            ogg_int32_t *sr = vpcm[1];
+            for (int k = 0; k < out_n; k++) {
+                ogg_int32_t vl = sl[k] >> 9;
+                ogg_int32_t vr = sr[k] >> 9;
+                if (vl > 32767) vl = 32767; else if (vl < -32768) vl = -32768;
+                if (vr > 32767) vr = 32767; else if (vr < -32768) vr = -32768;
+                out_l[k] = (WORD)vl;
+                out_r[k] = (WORD)vr;
+            }
+        } else if (vch >= 2) {
+            ogg_int32_t *sl = vpcm[0];
+            ogg_int32_t *sr = vpcm[1];
+            for (int k = 0; k < out_n; k++) {
+                ogg_int32_t vm = ((sl[k] >> 9) + (sr[k] >> 9)) >> 1;
+                if (vm > 32767) vm = 32767; else if (vm < -32768) vm = -32768;
+                out_l[k] = (WORD)vm;
+            }
+        } else {
+            ogg_int32_t *sl = vpcm[0];
+            for (int k = 0; k < out_n; k++) {
+                ogg_int32_t vl = sl[k] >> 9;
+                if (vl > 32767) vl = 32767; else if (vl < -32768) vl = -32768;
+                out_l[k] = (WORD)vl;
+            }
+        }
+        vorbis_synthesis_read(&ist->vorbis_vd, out_n);
+        ist->samples_played += (ULONG)out_n;
+        return (LONG)out_n;
     }
 
     if (ist->fmt == FMT_OPUS) {
@@ -1058,6 +1214,56 @@ LONG LIB_MPEGA_seek(REG(a6, struct PrivateBase *pb), REG(a0, MPEGA_STREAM *ms), 
         }
         return MPEGA_ERR_NONE;
     }
+    if (ist->fmt == FMT_VORBIS) {
+        if (ms_time_position == 0 || ist->stream_size <= ist->opus_data_start) {
+            if (stream_seek_raw(ist, ist->opus_data_start) != 0) return MPEGA_ERR_EOF;
+            ist->file_pos = ist->opus_data_start;
+            ist->in_pos = 0;
+            ist->in_len = 0;
+            ist->eof = 0;
+            ist->ogg_seg_cnt = 0;
+            ist->ogg_seg_idx = 0;
+            vorbis_synthesis_restart(&ist->vorbis_vd);
+            ist->samples_played = 0;
+            return MPEGA_ERR_NONE;
+        }
+        uint64_t rate = (ist->vorbis_vi.rate > 0) ? (uint64_t)ist->vorbis_vi.rate : 44100ULL;
+        uint64_t target_g = (uint64_t)ms_time_position * rate / 1000ULL;
+        LONG lo = ist->opus_data_start;
+        LONG hi = ist->stream_size;
+        LONG best_pos = ist->opus_data_start;
+        for (int iter = 0; iter < 10 && hi - lo > 4096; iter++) {
+            LONG mid = lo + ((hi - lo) >> 1);
+            if (iter == 0 && ist->pub.ms_duration > 0 && ms_time_position < ist->pub.ms_duration) {
+                LONG span = hi - lo;
+                LONG est = lo + (LONG)((uint64_t)span * (uint64_t)ms_time_position / (uint64_t)ist->pub.ms_duration) - 8192;
+                if (est > lo && est < hi) mid = est;
+            }
+            LONG pg_pos = 0;
+            uint64_t pg_g = 0;
+            if (!ogg_scan_page_from(ist, mid, &pg_pos, &pg_g, 0)) {
+                hi = mid;
+                continue;
+            }
+            if (pg_g <= target_g) {
+                best_pos = pg_pos;
+                lo = pg_pos + 27;
+            } else {
+                hi = mid;
+            }
+        }
+        if (stream_seek_raw(ist, best_pos) != 0) return MPEGA_ERR_EOF;
+        ist->file_pos = best_pos;
+        ist->in_pos = 0;
+        ist->in_len = 0;
+        ist->eof = 0;
+        ist->ogg_seg_cnt = 0;
+        ist->ogg_seg_idx = 0;
+        vorbis_synthesis_restart(&ist->vorbis_vd);
+        ist->samples_played = (ULONG)target_g;
+        return MPEGA_ERR_NONE;
+    }
+
     if (ist->fmt == FMT_OPUS) {
         if (ms_time_position == 0 || ist->stream_size <= ist->opus_data_start) {
             if (stream_seek_raw(ist, ist->opus_data_start) != 0) return MPEGA_ERR_EOF;
