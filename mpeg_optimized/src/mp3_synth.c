@@ -142,7 +142,7 @@ extern void mp3_synth_window_ammx(const int16_t *u_q13, const int16_t *d_q14, in
 extern void mp3_synth_window_direct_ammx(const int16_t *V_base, int vp, const int16_t *d_q14, int16_t *pcm_dst, int channels);
 #include "mp3_window.h"
 static int16_t D_q14[512];
-static float D_fpu[512] __attribute__((aligned(8)));
+static int32_t D_mac[512] __attribute__((aligned(8)));
 #else
 static float V_delay[MAX_CHANNELS][1024];
 #endif
@@ -317,12 +317,11 @@ static void init_synthesis_tables(void) {
     for (int i = 0; i < 512; i++) {
         D_q14[i] = (int16_t)(D_table[i] * 16384.0f);
     }
-    for (int c = 0; c < 8; c++) {
+    for (int p = 0; p < 16; p++) {
         for (int t = 0; t < 16; t++) {
-            float sgn = ((t & 2) ? -4.0f : 4.0f); /* odd pairs negated, Q13 -> PCM */
-            for (int k = 0; k < 4; k++) {
-                D_fpu[c * 64 + t * 4 + k] = D_table[t * 32 + c * 4 + k] * sgn;
-            }
+            double sgn = ((t & 2) ? -268435456.0 : 268435456.0); /* Q28, odd pairs negated */
+            D_mac[p * 32 + t]      = (int32_t)((double)D_table[t * 32 + p * 2]     * sgn);
+            D_mac[p * 32 + 16 + t] = (int32_t)((double)D_table[t * 32 + p * 2 + 1] * sgn);
         }
     }
     for (int p = 0; p < 4; p++) {
@@ -664,7 +663,7 @@ static __attribute__((noinline)) void synth_granule_hq(MP3SynthState *st, int ch
             &dct32_odd_lo_q27[0][0],
             &dct32_odd_hi_q27[0][0]
         };
-        mp3_filterbank_18_asm(time_samples_q16, st->V_delay[ch], &st->V_pos[ch], (const int16_t *)D_fpu, pcm_ch_out, 1, cos_ptrs);
+        mp3_filterbank_18_asm(time_samples_q16, (int16_t *)st->V_delay32[ch], &st->V_pos[ch], (const int16_t *)D_mac, pcm_ch_out, 1, cos_ptrs);
     }
     return;
 }

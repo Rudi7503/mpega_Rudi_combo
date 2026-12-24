@@ -101,6 +101,7 @@ typedef struct {
 typedef struct {
     int32_t  overlap_q16[2][32][18];
     int16_t  V_delay[2][1024];
+    int32_t  V_delay32[2][1024];
     int      V_pos[2];
     uint32_t ov_nonzero_mask[2];
     union {

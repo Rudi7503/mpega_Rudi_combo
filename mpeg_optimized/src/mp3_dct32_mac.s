@@ -305,12 +305,8 @@ _mp3_polyphase_dct32_mac:
 _mp3_filterbank_18_asm:
             movem.l d2-d7/a2-a6,-(sp)
             suba.w  #224,sp
-            ; 0..127(sp): ev/od[32], 128..191(sp): pcm32[32]
-            ; 192(sp)=vp, 196(sp)=in_ptr, 200(sp)=pcm_dst, 204(sp)=t_rem
-            ; 208(sp)=pcm_stride, 212(sp)=stride_bytes, 216(sp)=Vcur
-            ; args at 44 + 224 + 4 = 272(sp)
             movea.l 280(sp),a0
-            move.l  (a0),192(sp)        ; vp
+            move.l  (a0),192(sp)        ; vp (in longs: 0..1023)
             move.l  272(sp),196(sp)     ; in_ptr = &time_samples_q16[0][0]
             move.l  288(sp),200(sp)     ; pcm_dst
             moveq   #17,d0
@@ -325,52 +321,48 @@ _mp3_filterbank_18_asm:
             dc.w    $4E7A,$081D         ; clear ACC1
 
 .fb18_loop:
-            ; --- 1. Advance ringbuffer vp = (vp - 64) & 1023 ---
             move.l  192(sp),d0
             subi.l  #64,d0
             andi.l  #1023,d0
             move.l  d0,192(sp)
-            add.l   d0,d0
+            lsl.l   #2,d0               ; vp_bytes = vp * 4 (int32_t!)
             movea.l 276(sp),a4          ; V_base
             adda.l  d0,a4               ; Vcur
             move.l  a4,216(sp)
 
-            ; --- 2. DCT32 Butterfly + 384-MAC (4x-Unroll auf kleiner Schleife war auf A6000 schneller als 16x dbra.l) ---
-            movea.l 196(sp),a0          ; in_ptr
+            ; DCT32 Butterfly
+            movea.l 196(sp),a0
             lea     128(a0),a1
-            movea.l sp,a2               ; ev[0]
-            lea     64(sp),a3           ; od[0]
+            movea.l sp,a2
+            lea     64(sp),a3
             moveq   #3,d0
 .fb_bfly:
             move.l  (a0)+,d1
             move.l  -(a1),d2
-            move.l  d1,d3               ; Fusing-Paar: move.l + sub.l auf d3
-            sub.l   d2,d3
+            move.l  d1,d3
             add.l   d2,d1
+            sub.l   d2,d3
             move.l  d1,(a2)+
             move.l  d3,(a3)+
-
             move.l  (a0)+,d1
             move.l  -(a1),d2
             move.l  d1,d3
-            sub.l   d2,d3
             add.l   d2,d1
+            sub.l   d2,d3
             move.l  d1,(a2)+
             move.l  d3,(a3)+
-
             move.l  (a0)+,d1
             move.l  -(a1),d2
             move.l  d1,d3
-            sub.l   d2,d3
             add.l   d2,d1
+            sub.l   d2,d3
             move.l  d1,(a2)+
             move.l  d3,(a3)+
-
             move.l  (a0)+,d1
             move.l  -(a1),d2
             move.l  d1,d3
-            sub.l   d2,d3
             add.l   d2,d1
+            sub.l   d2,d3
             move.l  d1,(a2)+
             move.l  d3,(a3)+
             dbra.l  d0,.fb_bfly
@@ -378,50 +370,46 @@ _mp3_filterbank_18_asm:
             movea.l sp,a0
             lea     64(sp),a1
             moveq   #1,d0
-.fb_ev_bfly:
-            move.l  (a0),d1
-            move.l  -(a1),d2
-            move.l  d1,d3               ; Fusing-Paar: move.l + sub.l auf d3
-            sub.l   d2,d3
-            add.l   d2,d1
-            move.l  d1,(a0)+
-            move.l  d3,(a1)
-
+.fb_evbfly:
             move.l  (a0),d1
             move.l  -(a1),d2
             move.l  d1,d3
-            sub.l   d2,d3
             add.l   d2,d1
+            sub.l   d2,d3
             move.l  d1,(a0)+
             move.l  d3,(a1)
-
             move.l  (a0),d1
             move.l  -(a1),d2
             move.l  d1,d3
-            sub.l   d2,d3
             add.l   d2,d1
+            sub.l   d2,d3
             move.l  d1,(a0)+
             move.l  d3,(a1)
-
             move.l  (a0),d1
             move.l  -(a1),d2
             move.l  d1,d3
-            sub.l   d2,d3
             add.l   d2,d1
+            sub.l   d2,d3
             move.l  d1,(a0)+
             move.l  d3,(a1)
-            dbra.l  d0,.fb_ev_bfly
+            move.l  (a0),d1
+            move.l  -(a1),d2
+            move.l  d1,d3
+            add.l   d2,d1
+            sub.l   d2,d3
+            move.l  d1,(a0)+
+            move.l  d3,(a1)
+            dbra.l  d0,.fb_evbfly
 
-            clr.w   32(a4)              ; Vcur[16] = 0
-            lea     96(a4),a5           ; &Vcur[48]
-            lea     64(a4),a6           ; &Vcur[32]
-            move.l  #32767,d6
-            move.l  #-32768,d7
+            movea.l 216(sp),a4          ; Vcur[0]
+            clr.l   64(a4)              ; Vcur[16] = 0
+            lea     192(a4),a5          ; Vcur[48]
+            lea     128(a4),a6          ; Vcur[32]
 
-            ; Pass 1a: even-even (8 Taps je Iteration, dbra.l aussen)
-            movea.l 296(sp),a3          ; cos_ptrs
-            movea.l (a3),a0             ; cos_ee_lo
-            movea.l 4(a3),a2            ; cos_ee_hi
+            ; Pass 1a: even-even (d4 = 0, 16, 32, 48 bytes)
+            movea.l 296(sp),a3
+            movea.l 0(a3),a0
+            movea.l 4(a3),a2
             moveq   #0,d4
             moveq   #3,d5
 .fb_ee:
@@ -450,36 +438,28 @@ _mp3_filterbank_18_asm:
             move.l  (a1)+,d3
             dc.w    $4C18,$3020
             dc.w    $4C1A,$3031
-
             dc.w    $4E7A,$081C
             dc.w    $4E7A,$181D
-            cmp.l   d6,d0
-            ble.s   .fbee_h0
-            move.l  d6,d0
-.fbee_h0:   cmp.l   d7,d0
-            bge.s   .fbee_l0
-            move.l  d7,d0
-.fbee_l0:   move.l  d4,d2
-            neg.l   d2                  ; Fusing-Paar: move.l + neg.l auf d2
-            move.w  d0,(a5,d4.l)
-            move.w  d0,(a5,d2.l)
-            cmp.l   d6,d1
-            ble.s   .fbee_h1
-            move.l  d6,d1
-.fbee_h1:   cmp.l   d7,d1
-            bge.s   .fbee_l1
-            move.l  d7,d1
-.fbee_l1:   move.w  d1,(a4,d4.l)
-            neg.w   d1
-            move.w  d1,(a6,d2.l)
-            addq.l  #8,d4
+            ; Shift Q13 -> Q29 once on store (NO clamp, NO swap in window!)
+            swap    d0
+            clr.w   d0
+            swap    d1
+            clr.w   d1
+            move.l  d4,d2
+            neg.l   d2
+            move.l  d0,(a5,d4.l)
+            move.l  d0,(a5,d2.l)
+            move.l  d1,(a4,d4.l)
+            neg.l   d1
+            move.l  d1,(a6,d2.l)
+            addi.l  #16,d4
             dbra.l  d5,.fb_ee
 
-            ; Pass 1b: even-odd (8 Taps je Iteration, dbra.l aussen)
+            ; Pass 1b: even-odd (d4 = 8, 24, 40, 56 bytes)
             movea.l 296(sp),a3
-            movea.l 8(a3),a0            ; cos_eo_lo
-            movea.l 12(a3),a2           ; cos_eo_hi
-            moveq   #4,d4
+            movea.l 8(a3),a0
+            movea.l 12(a3),a2
+            moveq   #8,d4
             moveq   #3,d5
 .fb_eo:
             lea     64(sp),a1
@@ -507,36 +487,27 @@ _mp3_filterbank_18_asm:
             move.l  -(a1),d3
             dc.w    $4C18,$3020
             dc.w    $4C1A,$3031
-
             dc.w    $4E7A,$081C
             dc.w    $4E7A,$181D
-            cmp.l   d6,d0
-            ble.s   .fbeo_h0
-            move.l  d6,d0
-.fbeo_h0:   cmp.l   d7,d0
-            bge.s   .fbeo_l0
-            move.l  d7,d0
-.fbeo_l0:   move.l  d4,d2
-            neg.l   d2                  ; Fusing-Paar
-            move.w  d0,(a5,d4.l)
-            move.w  d0,(a5,d2.l)
-            cmp.l   d6,d1
-            ble.s   .fbeo_h1
-            move.l  d6,d1
-.fbeo_h1:   cmp.l   d7,d1
-            bge.s   .fbeo_l1
-            move.l  d7,d1
-.fbeo_l1:   move.w  d1,(a4,d4.l)
-            neg.w   d1
-            move.w  d1,(a6,d2.l)
-            addq.l  #8,d4
+            swap    d0
+            clr.w   d0
+            swap    d1
+            clr.w   d1
+            move.l  d4,d2
+            neg.l   d2
+            move.l  d0,(a5,d4.l)
+            move.l  d0,(a5,d2.l)
+            move.l  d1,(a4,d4.l)
+            neg.l   d1
+            move.l  d1,(a6,d2.l)
+            addi.l  #16,d4
             dbra.l  d5,.fb_eo
 
-            ; Pass 2: odd (16 Taps je Iteration)
+            ; Pass 2: odd (d4 = 4, 12, 20, ..., 60 bytes)
             movea.l 296(sp),a3
-            movea.l 16(a3),a0           ; cos_odd_lo
-            movea.l 20(a3),a2           ; cos_odd_hi
-            moveq   #2,d4
+            movea.l 16(a3),a0
+            movea.l 20(a3),a2
+            moveq   #4,d4
             moveq   #7,d5
 .fb_odd:
             lea     64(sp),a1
@@ -588,44 +559,35 @@ _mp3_filterbank_18_asm:
             move.l  (a1)+,d3
             dc.w    $4C18,$3020
             dc.w    $4C1A,$3031
-
             dc.w    $4E7A,$081C
             dc.w    $4E7A,$181D
-            cmp.l   d6,d0
-            ble.s   .fbo_h0
-            move.l  d6,d0
-.fbo_h0:    cmp.l   d7,d0
-            bge.s   .fbo_l0
-            move.l  d7,d0
-.fbo_l0:    move.l  d4,d2
+            swap    d0
+            clr.w   d0
+            swap    d1
+            clr.w   d1
+            move.l  d4,d2
             neg.l   d2
-            move.w  d0,(a5,d4.l)
-            move.w  d0,(a5,d2.l)
-            cmp.l   d6,d1
-            ble.s   .fbo_h1
-            move.l  d6,d1
-.fbo_h1:    cmp.l   d7,d1
-            bge.s   .fbo_l1
-            move.l  d7,d1
-.fbo_l1:    move.w  d1,(a4,d4.l)
-            neg.w   d1
-            move.w  d1,(a6,d2.l)
-            addq.l  #4,d4
-            dbf     d5,.fb_odd
+            move.l  d0,(a5,d4.l)
+            move.l  d0,(a5,d2.l)
+            move.l  d1,(a4,d4.l)
+            neg.l   d1
+            move.l  d1,(a6,d2.l)
+            addq.l  #8,d4
+            dbra.l  d5,.fb_odd
 
-                        ; --- 3. Full 16-bit precision 512-tap Direct Window (32-bit Q25 -> round >> 10) ---
+            ; Call int32_t V_delay Dual-MAC window (ZERO swap/clr.w!)
             move.l  212(sp),-(sp)       ; stride_bytes
-            move.l  204(sp),-(sp)       ; pcm_dst (shifted +4)
-            move.l  292(sp),-(sp)       ; d_q14 (shifted +8)
-            move.l  204(sp),d3          ; vp (shifted +12)
-            add.l   d3,d3               ; vp_bytes
+            move.l  204(sp),-(sp)       ; pcm_dst (+4)
+            move.l  292(sp),-(sp)       ; d_mac (+8)
+            move.l  204(sp),d3          ; vp (+12)
+            lsl.l   #2,d3               ; vp_bytes = vp * 4
             move.l  d3,-(sp)
-            move.l  292(sp),-(sp)       ; V_base (shifted +16)
-            bsr.w   _mp3_synth_window_fpu
+            move.l  292(sp),-(sp)       ; V_base (+16)
+            bsr.w   _mp3_synth_window_v32mac
             lea     20(sp),sp
-            move.l  208(sp),d0          ; pcm_stride
-            add.l   d0,200(sp)          ; next pcm_dst
-            addi.l  #128,196(sp)        ; next in_ptr
+            move.l  208(sp),d0
+            add.l   d0,200(sp)
+            addi.l  #128,196(sp)
 
 .fb_next_t:
             ; --- 5. Loop 18 times (in_ptr & pcm_dst wurden bereits vor .fb_out_mono aktualisiert) ---
@@ -639,79 +601,77 @@ _mp3_filterbank_18_asm:
             movem.l (sp)+,d2-d7/a2-a6
             rts
             
-_mp3_synth_window_fpu:
-            movem.l d2-d7/a2-a6,-(sp)
-            fmovem.x fp2-fp7,-(sp)
-            suba.w  #64,sp              ; 16 pre-wrapped V row pointers
-            ; 11 int regs (44B) + 6 fp regs (72B) + 64B + 4B ret = 184(sp)
-            movea.l 184(sp),a2          ; V_base (2048B ringbuffer)
-            move.l  188(sp),d2          ; vp_bytes (0..2046)
-            movea.l 192(sp),a3          ; d_fpu (sequential 8 * 16 * 4 floats)
-            movea.l 196(sp),a0          ; pcm_dst
-            move.l  200(sp),a4          ; stride_bytes
 
-            ; Precompute all 16 wrapped V row base pointers once
-            move.l  #$000007FF,d5
+mac_tap32   macro
+            movea.l (a1)+,a3
+            move.l  (a3)+,d3
+            move.l  (a3),d4
+            dc.w    $4C18,$3020         ; macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; macl (a2)+,d4,acc1
+            endm
+
+_mp3_synth_window_v32mac:
+            movem.l d2-d7/a2-a6,-(sp)
+            suba.w  #64,sp
+            movea.l 112(sp),a2          ; V_base (4096B int32_t ringbuffer)
+            move.l  116(sp),d2          ; vp_bytes (0..4092)
+            movea.l 120(sp),a0          ; d_mac base
+            movea.l 124(sp),a4          ; pcm_dst
+            move.l  128(sp),d7          ; stride_bytes
+
+            move.l  #$00000FFF,d5       ; 4096-byte ringbuffer mask
             movea.l sp,a1
             moveq   #3,d1
-.fp_pre:
+.w32_pre:
             and.l   d5,d2
             lea     (a2,d2.l),a5
-            move.l  a5,(a1)+            ; even0
-            addi.l  #192,d2
+            move.l  a5,(a1)+
+            addi.l  #384,d2             ; +96 longs
             and.l   d5,d2
             lea     (a2,d2.l),a5
-            move.l  a5,(a1)+            ; even1
-            addi.l  #64,d2
+            move.l  a5,(a1)+
+            addi.l  #128,d2             ; +32 longs
             and.l   d5,d2
             lea     (a2,d2.l),a5
-            move.l  a5,(a1)+            ; odd0
-            addi.l  #192,d2
+            move.l  a5,(a1)+
+            addi.l  #384,d2             ; +96 longs
             and.l   d5,d2
             lea     (a2,d2.l),a5
-            move.l  a5,(a1)+            ; odd1
-            addi.l  #64,d2
-            dbf     d1,.fp_pre
+            move.l  a5,(a1)+
+            addi.l  #128,d2             ; +32 longs
+            dbf     d1,.w32_pre
 
-            move.l  #32767,a5           ; +32767 clamp
-            move.l  #-32768,a6          ; -32768 clamp
-            moveq   #7,d3               ; 8 chunks of 4 samples = 32 output samples
+            dc.w    $4E7A,$081C
+            dc.w    $4E7A,$081D
+            move.l  #32767,a5
+            move.l  #-32768,a6
+            moveq   #15,d6
 
-.fp_chunk:
-            movea.l sp,a1               ; V row table pointer
-
-            ; Tap 0: initialize fp4..fp7 directly (no clear needed!)
-            movea.l (a1)+,a2
-            fmove.w (a2)+,fp4
-            fmove.w (a2)+,fp5
-            fmove.w (a2)+,fp6
-            fmove.w (a2),fp7
-            fmul.s  (a3)+,fp4
-            fmul.s  (a3)+,fp5
-            fmul.s  (a3)+,fp6
-            fmul.s  (a3)+,fp7
-
-            ; Taps 1..15 (15 iterations)
-            moveq   #14,d2
-.fp_tap:
-            movea.l (a1)+,a2
-            fmove.w (a2)+,fp0
-            fmove.w (a2)+,fp1
-            fmove.w (a2)+,fp2
-            fmove.w (a2),fp3
-            fmul.s  (a3)+,fp0
-            fmul.s  (a3)+,fp1
-            fmul.s  (a3)+,fp2
-            fmul.s  (a3)+,fp3
-            fadd.x  fp0,fp4
-            fadd.x  fp1,fp5
-            fadd.x  fp2,fp6
-            fadd.x  fp3,fp7
-            dbf     d2,.fp_tap
-
-            ; Advance all 16 V row pointers by +8 bytes for next chunk
+.w32_pair:
+            lea     64(a0),a2
             movea.l sp,a1
-            addq.l  #8,(a1)+
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            mac_tap32
+            lea     64(a0),a0
+            dc.w    $4E7A,$081C
+            dc.w    $4E7A,$181D
+
+            movea.l sp,a1
+            addq.l  #8,(a1)+            ; +2 longs = +8 bytes!
             addq.l  #8,(a1)+
             addq.l  #8,(a1)+
             addq.l  #8,(a1)+
@@ -728,60 +688,42 @@ _mp3_synth_window_fpu:
             addq.l  #8,(a1)+
             addq.l  #8,(a1)
 
-            ; Round directly via FPU fmove.l and clamp [-32768, 32767]
-            fmove.l fp4,d4
-            fmove.l fp5,d5
-            fmove.l fp6,d6
-            fmove.l fp7,d7
+            addi.l  #512,d0
+            addi.l  #512,d1
+            asr.l   #8,d0
+            asr.l   #8,d1
+            asr.l   #2,d0
+            asr.l   #2,d1
 
-            cmp.l   a5,d4
-            ble.s   .fc0h
-            move.l  a5,d4
-.fc0h:      cmp.l   a6,d4
-            bge.s   .fc0l
-            move.l  a6,d4
-.fc0l:      cmp.l   a5,d5
-            ble.s   .fc1h
-            move.l  a5,d5
-.fc1h:      cmp.l   a6,d5
-            bge.s   .fc1l
-            move.l  a6,d5
-.fc1l:      cmp.l   a5,d6
-            ble.s   .fc2h
-            move.l  a5,d6
-.fc2h:      cmp.l   a6,d6
-            bge.s   .fc2l
-            move.l  a6,d6
-.fc2l:      cmp.l   a5,d7
-            ble.s   .fc3h
-            move.l  a5,d7
-.fc3h:      cmp.l   a6,d7
-            bge.s   .fc3l
-            move.l  a6,d7
-.fc3l:
-            cmpa.w  #2,a4
-            bne.s   .fp_strided
-            move.w  d4,(a0)+
-            move.w  d5,(a0)+
-            move.w  d6,(a0)+
-            move.w  d7,(a0)+
-            dbf     d3,.fp_chunk
-            bra.s   .fp_done
+            cmp.l   a5,d0
+            ble.s   .v0h
+            move.l  a5,d0
+.v0h:       cmp.l   a6,d0
+            bge.s   .v0l
+            move.l  a6,d0
+.v0l:       cmp.l   a5,d1
+            ble.s   .v1h
+            move.l  a5,d1
+.v1h:       cmp.l   a6,d1
+            bge.s   .v1l
+            move.l  a6,d1
+.v1l:
+            cmpi.l  #2,d7
+            bne.s   .w32_strided
+            move.w  d0,(a4)+
+            move.w  d1,(a4)+
+            dbf     d6,.w32_pair
+            bra.s   .w32_done
 
-.fp_strided:
-            move.w  d4,(a0)
-            adda.l  a4,a0
-            move.w  d5,(a0)
-            adda.l  a4,a0
-            move.w  d6,(a0)
-            adda.l  a4,a0
-            move.w  d7,(a0)
-            adda.l  a4,a0
-            dbf     d3,.fp_chunk
+.w32_strided:
+            move.w  d0,(a4)
+            adda.l  d7,a4
+            move.w  d1,(a4)
+            adda.l  d7,a4
+            dbf     d6,.w32_pair
 
-.fp_done:
+.w32_done:
             adda.w  #64,sp
-            fmovem.x (sp)+,fp2-fp7
             movem.l (sp)+,d2-d7/a2-a6
             rts
             end
