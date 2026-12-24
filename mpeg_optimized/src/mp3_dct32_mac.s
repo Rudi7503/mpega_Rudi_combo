@@ -621,7 +621,7 @@ _mp3_filterbank_18_asm:
             add.l   d3,d3               ; vp_bytes
             move.l  d3,-(sp)
             move.l  292(sp),-(sp)       ; V_base (shifted +16)
-            bsr.w   _mp3_synth_window_hq
+            bsr.w   _mp3_synth_window_fpu
             lea     20(sp),sp
             move.l  208(sp),d0          ; pcm_stride
             add.l   d0,200(sp)          ; next pcm_dst
@@ -639,22 +639,22 @@ _mp3_filterbank_18_asm:
             movem.l (sp)+,d2-d7/a2-a6
             rts
             
-_mp3_synth_window_hq:
+_mp3_synth_window_fpu:
             movem.l d2-d7/a2-a6,-(sp)
+            fmovem.x fp2-fp7,-(sp)
             suba.w  #64,sp              ; 16 pre-wrapped V row pointers
-            ; 11 regs (44B) + 64B + 4B ret = 112(sp)
-            movea.l 112(sp),a2          ; V_base (2048B ringbuffer)
-            move.l  116(sp),d2          ; vp_bytes (0..2046)
-            movea.l 120(sp),a3          ; d_q14 base (512 shorts = 1024B)
-            movea.l 124(sp),a0          ; pcm_dst
-            move.l  128(sp),d7          ; stride_bytes
-            movea.l d7,a4               ; a4 = stride_bytes
+            ; 11 int regs (44B) + 6 fp regs (72B) + 64B + 4B ret = 184(sp)
+            movea.l 184(sp),a2          ; V_base (2048B ringbuffer)
+            move.l  188(sp),d2          ; vp_bytes (0..2046)
+            movea.l 192(sp),a3          ; d_fpu (sequential 8 * 16 * 4 floats)
+            movea.l 196(sp),a0          ; pcm_dst
+            move.l  200(sp),a4          ; stride_bytes
 
             ; Precompute all 16 wrapped V row base pointers once
             move.l  #$000007FF,d5
             movea.l sp,a1
             moveq   #3,d1
-.pre_loop:
+.fp_pre:
             and.l   d5,d2
             lea     (a2,d2.l),a5
             move.l  a5,(a1)+            ; even0
@@ -671,90 +671,43 @@ _mp3_synth_window_hq:
             lea     (a2,d2.l),a5
             move.l  a5,(a1)+            ; odd1
             addi.l  #64,d2
-            dbf     d1,.pre_loop
+            dbf     d1,.fp_pre
 
             move.l  #32767,a5           ; +32767 clamp
             move.l  #-32768,a6          ; -32768 clamp
             moveq   #7,d3               ; 8 chunks of 4 samples = 32 output samples
 
-.chunk_loop:
-            moveq   #0,d4               ; sum[j+0]
-            moveq   #0,d5               ; sum[j+1]
-            moveq   #0,d6               ; sum[j+2]
-            moveq   #0,d7               ; sum[j+3]
-            movea.l sp,a1               ; reset V row table pointer
-            move.l  a3,-(sp)            ; save chunk d_q14 base
-            moveq   #3,d2               ; 4 pairs x 4 taps = 16 taps
+.fp_chunk:
+            movea.l sp,a1               ; V row table pointer
 
-.tap_pair:
-            ; --- even tap 0 (+) ---
+            ; Tap 0: initialize fp4..fp7 directly (no clear needed!)
             movea.l (a1)+,a2
-            move.w  (a2)+,d0
-            move.w  (a2)+,d1
-            muls.w  (a3)+,d0
-            muls.w  (a3)+,d1
-            add.l   d0,d4
-            add.l   d1,d5
-            move.w  (a2)+,d0
-            move.w  (a2),d1
-            muls.w  (a3)+,d0
-            muls.w  (a3)+,d1
-            add.l   d0,d6
-            add.l   d1,d7
-            lea     56(a3),a3           ; +64 total (-8 from auto-inc)
+            fmove.w (a2)+,fp4
+            fmove.w (a2)+,fp5
+            fmove.w (a2)+,fp6
+            fmove.w (a2),fp7
+            fmul.s  (a3)+,fp4
+            fmul.s  (a3)+,fp5
+            fmul.s  (a3)+,fp6
+            fmul.s  (a3)+,fp7
 
-            ; --- even tap 1 (+) ---
+            ; Taps 1..15 (15 iterations)
+            moveq   #14,d2
+.fp_tap:
             movea.l (a1)+,a2
-            move.w  (a2)+,d0
-            move.w  (a2)+,d1
-            muls.w  (a3)+,d0
-            muls.w  (a3)+,d1
-            add.l   d0,d4
-            add.l   d1,d5
-            move.w  (a2)+,d0
-            move.w  (a2),d1
-            muls.w  (a3)+,d0
-            muls.w  (a3)+,d1
-            add.l   d0,d6
-            add.l   d1,d7
-            lea     56(a3),a3
-
-            ; --- odd tap 0 (-) ---
-            movea.l (a1)+,a2
-            move.w  (a2)+,d0
-            move.w  (a2)+,d1
-            muls.w  (a3)+,d0
-            muls.w  (a3)+,d1
-            sub.l   d0,d4
-            sub.l   d1,d5
-            move.w  (a2)+,d0
-            move.w  (a2),d1
-            muls.w  (a3)+,d0
-            muls.w  (a3)+,d1
-            sub.l   d0,d6
-            sub.l   d1,d7
-            lea     56(a3),a3
-
-            ; --- odd tap 1 (-) ---
-            movea.l (a1)+,a2
-            move.w  (a2)+,d0
-            move.w  (a2)+,d1
-            muls.w  (a3)+,d0
-            muls.w  (a3)+,d1
-            sub.l   d0,d4
-            sub.l   d1,d5
-            move.w  (a2)+,d0
-            move.w  (a2),d1
-            muls.w  (a3)+,d0
-            muls.w  (a3)+,d1
-            sub.l   d0,d6
-            sub.l   d1,d7
-            lea     56(a3),a3
-
-            dbf     d2,.tap_pair
-
-            movea.l (sp)+,a3            ; restore chunk d_q14 base
-            addq.l  #8,a3               ; advance d_q14 by 4 shorts (8 bytes)
+            fmove.w (a2)+,fp0
+            fmove.w (a2)+,fp1
+            fmove.w (a2)+,fp2
+            fmove.w (a2),fp3
+            fmul.s  (a3)+,fp0
+            fmul.s  (a3)+,fp1
+            fmul.s  (a3)+,fp2
+            fmul.s  (a3)+,fp3
+            fadd.x  fp0,fp4
+            fadd.x  fp1,fp5
+            fadd.x  fp2,fp6
+            fadd.x  fp3,fp7
+            dbf     d2,.fp_tap
 
             ; Advance all 16 V row pointers by +8 bytes for next chunk
             movea.l sp,a1
@@ -775,56 +728,47 @@ _mp3_synth_window_hq:
             addq.l  #8,(a1)+
             addq.l  #8,(a1)
 
-            ; Wait - check stack offset: sp was popped above! Now use d0/d1 for rounding!
-            ; Round & shift Q27 -> Q15: (sum + 2048) >> 12
-            addi.l  #2048,d4
-            addi.l  #2048,d5
-            asr.l   #8,d4
-            asr.l   #8,d5
-            asr.l   #4,d4
-            asr.l   #4,d5
+            ; Round directly via FPU fmove.l and clamp [-32768, 32767]
+            fmove.l fp4,d4
+            fmove.l fp5,d5
+            fmove.l fp6,d6
+            fmove.l fp7,d7
+
             cmp.l   a5,d4
-            ble.s   .c0h
+            ble.s   .fc0h
             move.l  a5,d4
-.c0h:       cmp.l   a6,d4
-            bge.s   .c0l
+.fc0h:      cmp.l   a6,d4
+            bge.s   .fc0l
             move.l  a6,d4
-.c0l:       cmp.l   a5,d5
-            ble.s   .c1h
+.fc0l:      cmp.l   a5,d5
+            ble.s   .fc1h
             move.l  a5,d5
-.c1h:       cmp.l   a6,d5
-            bge.s   .c1l
+.fc1h:      cmp.l   a6,d5
+            bge.s   .fc1l
             move.l  a6,d5
-.c1l:
-            addi.l  #2048,d6
-            addi.l  #2048,d7
-            asr.l   #8,d6
-            asr.l   #8,d7
-            asr.l   #4,d6
-            asr.l   #4,d7
-            cmp.l   a5,d6
-            ble.s   .c2h
+.fc1l:      cmp.l   a5,d6
+            ble.s   .fc2h
             move.l  a5,d6
-.c2h:       cmp.l   a6,d6
-            bge.s   .c2l
+.fc2h:      cmp.l   a6,d6
+            bge.s   .fc2l
             move.l  a6,d6
-.c2l:       cmp.l   a5,d7
-            ble.s   .c3h
+.fc2l:      cmp.l   a5,d7
+            ble.s   .fc3h
             move.l  a5,d7
-.c3h:       cmp.l   a6,d7
-            bge.s   .c3l
+.fc3h:      cmp.l   a6,d7
+            bge.s   .fc3l
             move.l  a6,d7
-.c3l:
+.fc3l:
             cmpa.w  #2,a4
-            bne.s   .out_strided
+            bne.s   .fp_strided
             move.w  d4,(a0)+
             move.w  d5,(a0)+
             move.w  d6,(a0)+
             move.w  d7,(a0)+
-            dbf     d3,.chunk_loop
-            bra.s   .done
+            dbf     d3,.fp_chunk
+            bra.s   .fp_done
 
-.out_strided:
+.fp_strided:
             move.w  d4,(a0)
             adda.l  a4,a0
             move.w  d5,(a0)
@@ -833,10 +777,11 @@ _mp3_synth_window_hq:
             adda.l  a4,a0
             move.w  d7,(a0)
             adda.l  a4,a0
-            dbf     d3,.chunk_loop
+            dbf     d3,.fp_chunk
 
-.done:
+.fp_done:
             adda.w  #64,sp
+            fmovem.x (sp)+,fp2-fp7
             movem.l (sp)+,d2-d7/a2-a6
             rts
             end
