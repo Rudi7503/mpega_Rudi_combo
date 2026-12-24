@@ -13,8 +13,8 @@ All measurements run against `LIBS:mpega.library` v2.7 (`703940` B, full sampler
 | Codec | Test Stream | Realtime Speed | Quality / Notes |
 |---|---|---|---|
 | **MP2** | 44.1 kHz, 2ch, 192 kbps | **`34.37x`** | Fixed LSF (`41.82 dB` SNR) |
-| **MP3 (HQ, `q=2`)** | 44.1 kHz, 2ch, 128 kbps | **`5.10x`** | Default HQ (`Q13` + 4× 32-bit window), **`64.34 dB` SNR** vs. `libmpg123 1.32.5`, `>18 kHz`: `+1.09 dB` |
-| **MP3 (Fast, `q=0/1`)** | 44.1 kHz, 2ch, 128 kbps | **`13.18x`** | Fast AMMX path, `43.71 dB` SNR, selectable via `MPEGA_CTRL.layer_3.{mono,stereo}.quality` |
+| **MP3 (HQ, `q=2`)** | 44.1 kHz, 2ch, 128 kbps | **`5.09x`** | Default HQ (`Q13` + 4× 32-bit window), **`64.34 dB` SNR** vs. `libmpg123 1.32.5`, `>18 kHz`: `+1.09 dB` |
+| **MP3 (Fast, `q=0/1`)** | 44.1 kHz, 2ch, 128 kbps | **`12.69x`** | Fast AMMX path + IMDCT36 L1-norm overflow fix, `43.71 dB` SNR, selectable via `MPEGA_CTRL.layer_3.{mono,stereo}.quality` |
 | **AC-3 2.0** | 48 kHz, 2ch, 192 kbps | **`9.50x`** | Fixed-point `liba52` + AMMX/MAC |
 | **AAC / HE-AAC+** | 44.1 kHz, 2ch, 111 kbps | **`8.20x`** | FAAD2 + AMMX `BFLYw` 2048 IMDCT & MAC |
 | **Ogg Vorbis** | 44.1 kHz, 2ch, 128–160 kbps | **`7.46x` – `7.81x`** | Tremor + AMMX IMDCT (per-stage scaling), **`47.61–48.25 dB` SNR** vs. `libvorbisfile 1.3.7` |
@@ -40,7 +40,9 @@ All measurements run against `LIBS:mpega.library` v2.7 (`703940` B, full sampler
 ## Key Features & Fixes
 
 - Drop-in `mpega.library` v2 API (`MPEGA_open`, `MPEGA_close`, `MPEGA_decode_frame`, `MPEGA_seek`, `MPEGA_time`, `MPEGA_find_sync`, `MPEGA_scale`).
-- Runtime MP3 quality vs. speed selection via `MPEGA_CTRL.layer_3.{mono,stereo}.quality` (`0`/`1` = Fast AMMX `13.18x` / `43.71 dB` SNR, `2` = HQ `Q13` + 4× 32-bit window `5.10x` / `64.34 dB` SNR; preserved across `MPEGA_seek`).
+- **Apollo 68080 task-switch safety:** sets `SR` bit 11 (`ori.w #$0800,sr`) at `LIB_MPEGA_decode_frame` entry so Exec preserves AMMX registers `e0–e23` across task switches for all 6 codecs.
+- **IMDCT36 L1-norm shift selection** (`mp3_imdct_ammx.s`): prevents 16-bit AMMX sum wrap-around on loud passages in Fast AMMX mode (`q=0/1`).
+- Runtime MP3 quality vs. speed selection via `MPEGA_CTRL.layer_3.{mono,stereo}.quality` (`0`/`1` = Fast AMMX `12.69x` / `43.71 dB` SNR, `2` = HQ `Q13` + 4× 32-bit window `5.09x` / `64.34 dB` SNR; preserved across `MPEGA_seek`).
 - Split `synth_granule_hq` and `synth_granule_ammx` into separate `noinline` helpers to minimize stack usage.
 - Dynamic `ctrl->stream_buffer_size` allocation (`4 KB – 1 MB`, default `16 KB`).
 - MP3 bit-reservoir recovery on mid-stream joins (`main_data_begin > main_len`), fixing garbled live streams (e.g., SomaFM 128 kbps).
