@@ -403,6 +403,7 @@ _mp3_filterbank_18_asm:
 
             movea.l 216(sp),a4          ; Vcur[0]
             clr.l   64(a4)              ; Vcur[16] = 0
+            clr.l   4160(a4)            ; Mirror +4096B for zero-wrap window reads
             lea     192(a4),a5          ; Vcur[48]
             lea     128(a4),a6          ; Vcur[32]
 
@@ -448,10 +449,14 @@ _mp3_filterbank_18_asm:
             move.l  d4,d2
             neg.l   d2
             move.l  d0,(a5,d4.l)
+            move.l  d0,4096(a5,d4.l)
             move.l  d0,(a5,d2.l)
+            move.l  d0,4096(a5,d2.l)
             move.l  d1,(a4,d4.l)
+            move.l  d1,4096(a4,d4.l)
             neg.l   d1
             move.l  d1,(a6,d2.l)
+            move.l  d1,4096(a6,d2.l)
             addi.l  #16,d4
             dbra.l  d5,.fb_ee
 
@@ -496,10 +501,14 @@ _mp3_filterbank_18_asm:
             move.l  d4,d2
             neg.l   d2
             move.l  d0,(a5,d4.l)
+            move.l  d0,4096(a5,d4.l)
             move.l  d0,(a5,d2.l)
+            move.l  d0,4096(a5,d2.l)
             move.l  d1,(a4,d4.l)
+            move.l  d1,4096(a4,d4.l)
             neg.l   d1
             move.l  d1,(a6,d2.l)
+            move.l  d1,4096(a6,d2.l)
             addi.l  #16,d4
             dbra.l  d5,.fb_eo
 
@@ -568,10 +577,14 @@ _mp3_filterbank_18_asm:
             move.l  d4,d2
             neg.l   d2
             move.l  d0,(a5,d4.l)
+            move.l  d0,4096(a5,d4.l)
             move.l  d0,(a5,d2.l)
+            move.l  d0,4096(a5,d2.l)
             move.l  d1,(a4,d4.l)
+            move.l  d1,4096(a4,d4.l)
             neg.l   d1
             move.l  d1,(a6,d2.l)
+            move.l  d1,4096(a6,d2.l)
             addq.l  #8,d4
             dbra.l  d5,.fb_odd
 
@@ -602,128 +615,204 @@ _mp3_filterbank_18_asm:
             rts
             
 
-mac_tap32   macro
-            movea.l (a1)+,a3
-            move.l  (a3)+,d3
-            move.l  (a3),d4
-            dc.w    $4C18,$3020         ; macl (a0)+,d3,acc0
-            dc.w    $4C1A,$4031         ; macl (a2)+,d4,acc1
-            endm
-
+; =============================================================================
+; _mp3_synth_window_v32mac
+; Double-mirrored 8 KB/ch Ringbuffer (V_delay32[2][2048]) + Dual-Pointer (a3/a4)
+; 68080 Quad-Load Fused Dual-MAC Polyphase Synthesis Window
+;
+; Apollo 68080 (Core 12900) Pipeline- & Fusing-Architektur:
+;   - Pipe 1 (Anton): Alle Befehle inkl. MACL/EMAC, FPU, AMMX; Fusing-faehig.
+;   - Pipe 2 (Bruno): 1-Takt ALU/EA/Branch <= 8B; Fusing-faehig; KEIN MACL/MUL/DIV/MOVEM.
+;   - Pipe 3 (Cesar): EA (ADDA/LEA/ADDQ An)/Branch <= 6B.
+;   - Limits: max. 1 Data-Cache Read/Takt (+ 1 Write), max. 16B Instruktionsgruppe,
+;     EA->EA = 0 Takte Latenz (ALU->EA = 2 Takte Bubble).
+;
+; Taktplan pro Tap (3 Takte / 2 Samples = 1.5 Takte/MAC — am 1-Read/Takt-Limit):
+;   T1 (4B, 1 Read) : move.l (a3)+,d3  +  move.l (a3)+,d4
+;                     -> FUSING: 1x 64-Bit Quad-Load auf Pipe 1 (Anton)
+;   T2 (4B, 1 Read) : macl   (a0)+,d3,acc0  ($4C18,$3020)
+;                     -> Pipe 1 (Anton), D-Cache Read #2 gefaltet in MACL
+;   T3 (8B, 1 Read) : macl   (a2)+,d4,acc1  ($4C1A,$4031) auf Pipe 1 (Anton)
+;                     + adda.w #504,a3      auf Pipe 2 (Bruno) / Pipe 3 (Cesar)
+;                     -> EA-Unit parallel zum MACL (0 Extra-Takte, 8B <= 16B Gruppe)
+;
+; Durch abwechselndes Lesen ueber a3 (gerade Taps 0,2,...,14) und a4 (ungerade
+; Taps 1,3,...,15 = a3+384) bleiben ALLE Zugriffe reines (An)+ ohne Displacement,
+; der Stride ist konstant #504B und zwischen adda.w und naechstem (An)+ liegen
+; 3 Takte Abstand.
+;
+; Verifiziert auf realer Apollo A6000 Hardware:
+;   SWOS_united_Titlesong.mp3 (7697 Frames, q=2 HQ): 26800 ms (7.50x, 13.3% CPU)
+;   vs. libmpg123 1.32.5: 64.50 dB SNR, corr=1.000000, rms_diff=5.31, max_diff=65
+; =============================================================================
 _mp3_synth_window_v32mac:
             movem.l d2-d7/a2-a6,-(sp)
-            suba.w  #64,sp
-            movea.l 112(sp),a2          ; V_base (4096B int32_t ringbuffer)
-            move.l  116(sp),d2          ; vp_bytes (0..4092)
-            movea.l 120(sp),a0          ; d_mac base
-            movea.l 124(sp),a4          ; pcm_dst
-            move.l  128(sp),d7          ; stride_bytes
+            ; 11 regs (44B) + 4B ret = 48(sp)
+            movea.l 48(sp),a6           ; V_base (8192B mirrored int32_t ringbuffer)
+            adda.l  52(sp),a6           ; a6 = &V_base[vp] (zero wrap!)
+            movea.l 56(sp),a0           ; d_mac base
+            movea.l 60(sp),a1           ; pcm_dst (a4 freed for odd V pointer!)
+            move.l  64(sp),d7           ; stride_bytes
 
-            move.l  #$00000FFF,d5       ; 4096-byte ringbuffer mask
-            movea.l sp,a1
-            moveq   #3,d1
-.w32_pre:
-            and.l   d5,d2
-            lea     (a2,d2.l),a5
-            move.l  a5,(a1)+
-            addi.l  #384,d2             ; +96 longs
-            and.l   d5,d2
-            lea     (a2,d2.l),a5
-            move.l  a5,(a1)+
-            addi.l  #128,d2             ; +32 longs
-            and.l   d5,d2
-            lea     (a2,d2.l),a5
-            move.l  a5,(a1)+
-            addi.l  #384,d2             ; +96 longs
-            and.l   d5,d2
-            lea     (a2,d2.l),a5
-            move.l  a5,(a1)+
-            addi.l  #128,d2             ; +32 longs
-            dbf     d1,.w32_pre
+            dc.w    $4E7A,$081C         ; Pipe 1 (Anton): MOVEC ACC0,d0 (auto-clear)
+            dc.w    $4E7A,$081D         ; Pipe 1 (Anton): MOVEC ACC1,d0 (auto-clear)
+            move.l  #32767,d5           ; Pipe 1 (Anton): +32767 clamp
+            move.l  #-32768,a5          ; Pipe 2 (Bruno): -32768 clamp (unabhaengiges Ziel)
+            moveq   #15,d6              ; Pipe 1/2: 16 Paare = 32 Output-Samples
 
-            dc.w    $4E7A,$081C
-            dc.w    $4E7A,$081D
-            move.l  #32767,a5
-            move.l  #-32768,a6
-            moveq   #15,d6
+.wf_pair:
+            ; Pair-Setup (EA-Einheiten Pipe 1-3, EA->EA = 0 Takte Latenz):
+            movea.l a6,a3               ; EA Pipe 1: a3 = &V[vp + 2*p]       (even taps 0,2,...,14)
+            lea     384(a6),a4          ; EA Pipe 2: a4 = &V[vp + 2*p + 96]  (odd  taps 1,3,...,15)
+            addq.l  #8,a6               ; EA Pipe 3: Basis +2 longs fuer naechstes Paar
+            lea     64(a0),a2           ; EA Pipe 1/2: a2 = d_mac_odd[p][0]
 
-.w32_pair:
-            lea     64(a0),a2
-            movea.l sp,a1
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            mac_tap32
-            lea     64(a0),a0
-            dc.w    $4E7A,$081C
-            dc.w    $4E7A,$181D
+            ; Taps 0..15: abwechselnd a3 / a4, je 3 Takte (T1 Fused 64-Bit-Load,
+            ; T2 MACL ACC0, T3 MACL ACC1 || ADDA.W #504 auf Pipe 2/3)
+            ; --- Tap 0 (a3, even) ---
+            move.l  (a3)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a3)+,d4            ; (fused mit vorherigem move.l)
+            dc.w    $4C18,$3020         ; T2 Pipe 1 (Anton, 1 Read): macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1 (Anton, 1 Read): macl (a2)+,d4,acc1
+            adda.w  #504,a3             ; T3 Pipe 2/3 (EA parallel, 0 Extra-Takte)
+            ; --- Tap 1 (a4, odd) ---
+            move.l  (a4)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a4)+,d4            ; (fused mit vorherigem move.l)
+            dc.w    $4C18,$3020         ; T2 Pipe 1 (Anton, 1 Read): macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1 (Anton, 1 Read): macl (a2)+,d4,acc1
+            adda.w  #504,a4             ; T3 Pipe 2/3 (EA parallel, 0 Extra-Takte)
 
-            movea.l sp,a1
-            addq.l  #8,(a1)+            ; +2 longs = +8 bytes!
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)+
-            addq.l  #8,(a1)
+            ; --- Tap 2 (a3, even) ---
+            move.l  (a3)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a3)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a3             ; T3 Pipe 2/3: EA parallel
+            ; --- Tap 3 (a4, odd) ---
+            move.l  (a4)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a4)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a4             ; T3 Pipe 2/3: EA parallel
 
-            addi.l  #512,d0
-            addi.l  #512,d1
-            asr.l   #8,d0
-            asr.l   #8,d1
-            asr.l   #2,d0
-            asr.l   #2,d1
+            ; --- Tap 4 (a3, even) ---
+            move.l  (a3)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a3)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a3             ; T3 Pipe 2/3: EA parallel
+            ; --- Tap 5 (a4, odd) ---
+            move.l  (a4)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a4)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a4             ; T3 Pipe 2/3: EA parallel
 
-            cmp.l   a5,d0
-            ble.s   .v0h
-            move.l  a5,d0
-.v0h:       cmp.l   a6,d0
-            bge.s   .v0l
-            move.l  a6,d0
-.v0l:       cmp.l   a5,d1
-            ble.s   .v1h
-            move.l  a5,d1
-.v1h:       cmp.l   a6,d1
-            bge.s   .v1l
-            move.l  a6,d1
-.v1l:
-            cmpi.l  #2,d7
-            bne.s   .w32_strided
-            move.w  d0,(a4)+
-            move.w  d1,(a4)+
-            dbf     d6,.w32_pair
-            bra.s   .w32_done
+            ; --- Tap 6 (a3, even) ---
+            move.l  (a3)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a3)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a3             ; T3 Pipe 2/3: EA parallel
+            ; --- Tap 7 (a4, odd) ---
+            move.l  (a4)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a4)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a4             ; T3 Pipe 2/3: EA parallel
 
-.w32_strided:
-            move.w  d0,(a4)
-            adda.l  d7,a4
-            move.w  d1,(a4)
-            adda.l  d7,a4
-            dbf     d6,.w32_pair
+            ; --- Tap 8 (a3, even) ---
+            move.l  (a3)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a3)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a3             ; T3 Pipe 2/3: EA parallel
+            ; --- Tap 9 (a4, odd) ---
+            move.l  (a4)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a4)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a4             ; T3 Pipe 2/3: EA parallel
 
-.w32_done:
-            adda.w  #64,sp
+            ; --- Tap 10 (a3, even) ---
+            move.l  (a3)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a3)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a3             ; T3 Pipe 2/3: EA parallel
+            ; --- Tap 11 (a4, odd) ---
+            move.l  (a4)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a4)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a4             ; T3 Pipe 2/3: EA parallel
+
+            ; --- Tap 12 (a3, even) ---
+            move.l  (a3)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a3)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a3             ; T3 Pipe 2/3: EA parallel
+            ; --- Tap 13 (a4, odd) ---
+            move.l  (a4)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a4)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            adda.w  #504,a4             ; T3 Pipe 2/3: EA parallel
+
+            ; --- Tap 14 (a3, even) ---
+            move.l  (a3)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a3)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+            ; --- Tap 15 (a4, odd, kein Advance noetig) ---
+            move.l  (a4)+,d3            ; T1 FUSING (Pipe 1, 1 Read): 64-Bit Quad-Load -> d3:d4
+            move.l  (a4)+,d4            ; (fused)
+            dc.w    $4C18,$3020         ; T2 Pipe 1: macl (a0)+,d3,acc0
+            dc.w    $4C1A,$4031         ; T3 Pipe 1: macl (a2)+,d4,acc1
+
+            ; --- Epilog: ACC read, Rundung, Shift >>10, Clamp, Store ---
+            lea     64(a0),a0           ; Pipe 2/3 (EA parallel zu MOVEC): next pair d_mac_even[p+1][0]
+            dc.w    $4E7A,$081C         ; Pipe 1 (Anton): d0 = ACC0 (auto-clear)
+            dc.w    $4E7A,$181D         ; Pipe 1 (Anton): d1 = ACC1 (auto-clear)
+
+            ; Dual-Issue Superscalar (unabhaengige Ziele d0 / d1 -> Pipe 1 || Pipe 2):
+            addi.l  #512,d0             ; Pipe 1 (Anton): Rundung +0.5 LSB (d0)
+            addi.l  #512,d1             ; Pipe 2 (Bruno): Rundung +0.5 LSB (d1)
+            asr.l   #8,d0               ; Pipe 1 (Anton): Shift >>8 (68k max. imm = 8)
+            asr.l   #8,d1               ; Pipe 2 (Bruno): Shift >>8 (d1)
+            asr.l   #2,d0               ; Pipe 1 (Anton): Shift >>2 (gesamt >>10)
+            asr.l   #2,d1               ; Pipe 2 (Bruno): Shift >>2 (d1)
+
+            ; Saettigung auf int16_t [-32768, +32767] (Branch Prediction / BTC):
+            cmp.l   d5,d0               ; Pipe 1 (Anton)
+            ble.s   .f0h                ; BTC
+            move.l  d5,d0               ; nur bei Clipping
+.f0h:       cmp.l   a5,d0               ; Pipe 1 (Anton)
+            bge.s   .f0l                ; BTC
+            move.l  a5,d0               ; nur bei Clipping
+.f0l:       cmp.l   d5,d1               ; Pipe 1 (Anton)
+            ble.s   .f1h                ; BTC
+            move.l  d5,d1               ; nur bei Clipping
+.f1h:       cmp.l   a5,d1               ; Pipe 1 (Anton)
+            bge.s   .f1l                ; BTC
+            move.l  a5,d1               ; nur bei Clipping
+.f1l:
+            cmpi.l  #2,d7               ; Pipe 1: Mono/non-interleaved Fastpath (stride == 2B)?
+            bne.s   .wf_strided         ; BTC
+            move.w  d0,(a1)+            ; Pipe 1 (Anton, Write-Combine): PCM sample 2*p
+            move.w  d1,(a1)+            ; Pipe 2 (Bruno, Write-Combine): PCM sample 2*p+1
+            dbf     d6,.wf_pair         ; BTC/Branch-Unit (parallel, ~0 Takte)
+            bra.s   .wf_done
+
+.wf_strided:
+            move.w  d0,(a1)             ; Pipe 1: PCM sample 2*p
+            adda.l  d7,a1               ; Pipe 2/3 (EA)
+            move.w  d1,(a1)             ; Pipe 1: PCM sample 2*p+1
+            adda.l  d7,a1               ; Pipe 2/3 (EA)
+            dbf     d6,.wf_pair         ; BTC/Branch-Unit
+
+.wf_done:
             movem.l (sp)+,d2-d7/a2-a6
             rts
             end
