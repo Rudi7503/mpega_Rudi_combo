@@ -13,7 +13,7 @@ All measurements run against `LIBS:mpega.library` v2.7 (`706096` B, full sampler
 | Codec | Test Stream | Realtime Speed | Quality / Notes |
 |---|---|---|---|
 | **MP2** | 44.1 kHz, 2ch, 192 kbps | **`34.37x`** | Fixed LSF (`41.82 dB` SNR) |
-| **MP3 (HQ, `q=2`)** | 44.1 kHz, 2ch, 128 kbps | **`7.69x`** | Default HQ (mirrored `V_delay32[2][2048]` + dual-ptr `a3`/`a4` fused Dual-MAC + setup interleaving + `FUS-001` 1-branch clamp, `13.0%` CPU), **`64.50 dB` SNR** vs. `libmpg123 1.32.5`, `>18 kHz`: `+1.12 dB` |
+| **MP3 (HQ, `q=2`)** | 44.1 kHz, 2ch, 128 kbps | **`8.02x`** | Default HQ (mirrored `V_delay32[2][2048]` + fused Dual-MAC window `K_NEW_FIX` + Quad-Load `DCT32_OPT` & `IMDCT36_OPT`, `12.5%` CPU), **`64.50 dB` SNR** vs. `libmpg123 1.32.5`, `>18 kHz`: `+1.12 dB` |
 | **MP3 (Fast, `q=0/1`)** | 44.1 kHz, 2ch, 128 kbps | **`12.69x`** | Fast AMMX path + IMDCT36 L1-norm overflow fix, `43.71 dB` SNR, selectable via `MPEGA_CTRL.layer_3.{mono,stereo}.quality` |
 | **AC-3 2.0** | 48 kHz, 2ch, 192 kbps | **`9.50x`** | Fixed-point `liba52` + AMMX/MAC |
 | **AAC / HE-AAC+** | 44.1 kHz, 2ch, 111 kbps | **`8.20x`** | FAAD2 + AMMX `BFLYw` 2048 IMDCT & MAC |
@@ -42,7 +42,7 @@ All measurements run against `LIBS:mpega.library` v2.7 (`706096` B, full sampler
 - Drop-in `mpega.library` v2 API (`MPEGA_open`, `MPEGA_close`, `MPEGA_decode_frame`, `MPEGA_seek`, `MPEGA_time`, `MPEGA_find_sync`, `MPEGA_scale`).
 - **Apollo 68080 task-switch safety:** sets `SR` bit 11 (`ori.w #$0800,sr`) at `LIB_MPEGA_decode_frame` entry so Exec preserves AMMX registers `e0–e23` across task switches for all 6 codecs.
 - **IMDCT36 L1-norm shift selection** (`mp3_imdct_ammx.s`): prevents 16-bit AMMX sum wrap-around on loud passages in Fast AMMX mode (`q=0/1`).
-- Runtime MP3 quality vs. speed selection via `MPEGA_CTRL.layer_3.{mono,stereo}.quality` (`0`/`1` = Fast AMMX `12.69x` / `43.71 dB` SNR, `2` = HQ mirrored `V_delay32[2][2048]` + dual-ptr `a3`/`a4` fused Dual-MAC + setup interleaving + `FUS-001` 1-branch clamp `7.69x` / `13.0%` CPU / `64.50 dB` SNR; preserved across `MPEGA_seek`).
+- Runtime MP3 quality vs. speed selection via `MPEGA_CTRL.layer_3.{mono,stereo}.quality` (`0`/`1` = Fast AMMX `12.37x–12.69x` / `43.71 dB` SNR, `2` = HQ mirrored `V_delay32[2][2048]` + fused Dual-MAC window `K_NEW_FIX` + Quad-Load `DCT32_OPT` & `IMDCT36_OPT` `8.02x` / `12.5%` CPU / `64.50 dB` SNR; preserved across `MPEGA_seek`). See [OPTIMIZATION_68080.md](OPTIMIZATION_68080.md) for real A6000 PMU benchmarks and optimization history.
 - Split `synth_granule_hq` and `synth_granule_ammx` into separate `noinline` helpers to minimize stack usage.
 - Dynamic `ctrl->stream_buffer_size` allocation (`4 KB – 1 MB`, default `16 KB`).
 - MP3 bit-reservoir recovery on mid-stream joins (`main_data_begin > main_len`), fixing garbled live streams (e.g., SomaFM 128 kbps).

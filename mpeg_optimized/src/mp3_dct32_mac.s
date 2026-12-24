@@ -414,40 +414,26 @@ _mp3_filterbank_18_asm:
             moveq   #0,d4
             moveq   #3,d5
 .fb_ee:
+            ; 4x 68080 Fused 64-bit Quad-Load (d3:d6) + Dual-MAC (PMU-verified: -10.0% / -2017 cyc/gr!)
             movea.l sp,a1
+            rept    4
             move.l  (a1)+,d3
+            move.l  (a1)+,d6
             dc.w    $4C18,$3020
             dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
+            dc.w    $4C18,$6020
+            dc.w    $4C1A,$6031
+            endr
             dc.w    $4E7A,$081C
             dc.w    $4E7A,$181D
-            ; Shift Q13 -> Q29 once on store (NO clamp, NO swap in window!)
-            swap    d0
-            clr.w   d0
-            swap    d1
-            clr.w   d1
+            ; Hoist FUS-002 neg before swap/clr to eliminate ALU->EA bubble on (a5,d2.l)
             move.l  d4,d2
             neg.l   d2
+            ; Shift Q13 -> Q29 once on store (NO clamp, NO swap in window!)
+            swap    d0
+            swap    d1
+            clr.w   d0
+            clr.w   d1
             move.l  d0,(a5,d4.l)
             move.l  d0,4096(a5,d4.l)
             move.l  d0,(a5,d2.l)
@@ -468,38 +454,22 @@ _mp3_filterbank_18_asm:
             moveq   #3,d5
 .fb_eo:
             lea     64(sp),a1
+            rept    4
             move.l  -(a1),d3
+            move.l  -(a1),d6
             dc.w    $4C18,$3020
             dc.w    $4C1A,$3031
-            move.l  -(a1),d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  -(a1),d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  -(a1),d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  -(a1),d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  -(a1),d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  -(a1),d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  -(a1),d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
+            dc.w    $4C18,$6020
+            dc.w    $4C1A,$6031
+            endr
             dc.w    $4E7A,$081C
             dc.w    $4E7A,$181D
-            swap    d0
-            clr.w   d0
-            swap    d1
-            clr.w   d1
             move.l  d4,d2
             neg.l   d2
+            swap    d0
+            swap    d1
+            clr.w   d0
+            clr.w   d1
             move.l  d0,(a5,d4.l)
             move.l  d0,4096(a5,d4.l)
             move.l  d0,(a5,d2.l)
@@ -520,62 +490,22 @@ _mp3_filterbank_18_asm:
             moveq   #7,d5
 .fb_odd:
             lea     64(sp),a1
+            rept    8
             move.l  (a1)+,d3
+            move.l  (a1)+,d6
             dc.w    $4C18,$3020
             dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
-            move.l  (a1)+,d3
-            dc.w    $4C18,$3020
-            dc.w    $4C1A,$3031
+            dc.w    $4C18,$6020
+            dc.w    $4C1A,$6031
+            endr
             dc.w    $4E7A,$081C
             dc.w    $4E7A,$181D
-            swap    d0
-            clr.w   d0
-            swap    d1
-            clr.w   d1
             move.l  d4,d2
             neg.l   d2
+            swap    d0
+            swap    d1
+            clr.w   d0
+            clr.w   d1
             move.l  d0,(a5,d4.l)
             move.l  d0,4096(a5,d4.l)
             move.l  d0,(a5,d2.l)
