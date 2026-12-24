@@ -136,56 +136,29 @@ _mp3_imdct36_all_ammx:
             lsl.l   d0,d3
             or.l    d3,200(sp)          ; mask |= (1 << s)
 
-            ; Q14 in einem Durchgang testen und packen.
-            ; d2 = Anzahl - 1 bleibt fuer den alten Pfad erhalten.
-            ; d1 = Paarzaehler, d3/d6 = Werte, d4 = ODER aller Werte
-            ; nach Verschiebung um +16384, d7 = Bias, a1 = Stackpuffer.
-            ; d7 wird vor der Fensterung aus der Subbandnummer neu gesetzt.
-            movea.l 188(sp),a0
-            movea.l sp,a1
-            move.l  d2,d1
-            lsr.l   #1,d1               ; 6/12/18 Werte -> DBRA mit 2/5/8
-            move.l  d1,208(sp)          ; Paarzaehler auch fuer AMMX sichern
-            moveq   #0,d4
-            move.l  #16384,d7
-.iaa_q14:
-            move.l  (a0)+,d3
-            move.l  (a0)+,d6
-            asr.l   #4,d3
-            asr.l   #4,d6
-            move.w  d3,(a1)+
-            move.w  d6,(a1)+
-            add.l   d7,d3
-            add.l   d7,d6
-            or.l    d3,d4
-            or.l    d6,d4
-            dbra.l  d1,.iaa_q14
-            ; Alle x in [-262144,262143] garantieren or_abs <= $3ffff.
-            ; Sonst exakt dieselbe Schiebewahl wie bisher, neu packen.
-            cmpi.l  #32768,d4
-            bhs.s   .iaa_general
-            move.l  #4,212(sp)
-            bra.w   .iaa_pad
-.iaa_general:
+            ; Choose input shift from the SUM of magnitudes (L1 norm), not the max:
+            ; each IMDCT output is a sum of up to 18 products with |c| < 1, so it
+            ; stays strictly below that sum and the 16-bit AMMX sums cannot wrap.
             movea.l 188(sp),a0          ; in_s
-            moveq   #0,d4               ; or_abs = 0
-            move.l  d2,d1               ; d2 = taps - 1 (5, 11, 17)
-.iaa_max:
+            move.l  d2,d1
+            lsr.l   #1,d1               ; 6/12/18 values -> DBRA 2/5/8 pairs
+            move.l  d1,208(sp)          ; save pair count for AMMX loop
+            moveq   #0,d4               ; sum of |x| (Q18)
+            move.l  d2,d1
+.iaa_l1:
             move.l  (a0)+,d3
-            move.l  d3,d6
-            add.l   d6,d6
-            subx.l  d6,d6
-            eor.l   d6,d3
-            or.l    d3,d4
-            dbra.l  d1,.iaa_max
+            bpl.s   .iaa_l1p
+            neg.l   d3
+.iaa_l1p:   add.l   d3,d4
+            dbra.l  d1,.iaa_l1
 
-            moveq   #4,d5               ; Q14 (|in| < 2.0)
+            moveq   #4,d5               ; Q14 (sum |in| < 2.0)
             cmpi.l  #$0007FFF0,d4
-            ble.s   .iaa_sh_ok
-            moveq   #6,d5               ; Q12 (|in| < 8.0)
+            bls.s   .iaa_sh_ok
+            moveq   #6,d5               ; Q12 (sum |in| < 8.0)
             cmpi.l  #$001FFFF0,d4
-            ble.s   .iaa_sh_ok
-            moveq   #8,d5               ; Q10 (|in| < 32.0)
+            bls.s   .iaa_sh_ok
+            moveq   #8,d5               ; Q10 (sum |in| < 32.0)
 .iaa_sh_ok:
             move.l  d5,212(sp)          ; save sh_in
 
