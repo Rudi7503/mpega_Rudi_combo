@@ -84,11 +84,12 @@ All variants verified on `SWOS_united_Titlesong.mp3` (7697 frames / 201.064 s) v
 | `int32_t V_delay32[2][1024]` + Stack-Tab Dual-MAC (`f64da8d`) | `34540 ms` | `5.82x` | `17.2%` | `64.50 dB` | `5.31` | `65` | `184` |
 | Mirrored `V_delay32[2][2048]` + `a3`/`a4` fused (`fe7b8ff`) | `26860 ms` | `7.49x` | `13.4%` | `64.50 dB` | `5.31` | `65` | `184` |
 | + Window `K_NEW_FIX` (`3f0d25b`) | `26140 ms` | `7.69x` | `13.0%` | `64.50 dB` | `5.31` | `65` | `184` |
-| **+ `DCT32_OPT` + `IMDCT36_OPT` (Current)** | **`25060 ms`** | **`8.02x`** | **`12.5%`** | **`64.50 dB`** | **`5.31`** | **`65`** | **`184`** |
+| + `DCT32_OPT` + `IMDCT36_OPT` (`ce060f2`) | `25100 ms` | `8.01x` | `12.5%` | `64.50 dB` | `5.31` | `65` | `184` |
+| **+ `IMDCT36_spec` + `FB18_inline` + `mp3_zero_ammx` (Current)** | **`23960 ms`** | **`8.39x`** | **`11.9%`** | **`64.50 dB`** | **`5.31`** | **`65`** | **`184`** |
 
-- **Total HQ speedup:** `43800 ms` → **`25060 ms`–`25100 ms`** (**`1.75×` faster**, **−42.8%** runtime) at full **`64.50 dB` SNR** (`corr=1.000000`, `>18 kHz: +1.12 dB`).
+- **Total HQ speedup:** `43800 ms` → **`23960 ms`** (**`1.83×` faster**, **−45.3%** runtime) at full **`64.50 dB` SNR** (`corr=1.000000`, `>18 kHz: +1.12 dB`).
 - For comparison, Aminet `mpega080.lha` v2.6.3 reports `14.3%` CPU (rounded) / `15.7%` CPU (dithered) on Vampire V4 99 MHz.
-- **Fast AMMX mode (`q=0/1`)** runs at **`16260–16540 ms` (`12.16x–12.37x`, `8.1–8.2%` CPU, `43.71 dB` SNR)**.
+- **Fast AMMX mode (`q=0/1`)** runs at **`16360 ms` (`12.29x`, `8.1%` CPU, `43.71 dB` SNR)**.
 
 ---
 
@@ -106,7 +107,12 @@ All variants verified on `SWOS_united_Titlesong.mp3` (7697 frames / 201.064 s) v
 
 | Mode | Time (4800 F) | Speed | CPU | SNR | `corr` | `rms_diff` | `max_diff` | Clips |
 |---|---:|---:|---:|---:|---:|---:|---:|---:|
-| **`q=1` (Fast AMMX, `layer_1_2`)** | `5560 ms` | `22.55x` | `4.4%` | `44.81 dB` | `0.999984` | `51.28` | `253` | `167` |
-| **`q=2` (32-Bit HQ, default)** | **`10040 ms`** | **`12.49x`** | **`8.0%`** | **`66.96 dB`** | **`1.000000`** | **`4.01`** | **`53`** | **`306`** |
+| **`q=1` (Fast AMMX, `layer_1_2`)** | **`5320 ms`** | **`23.57x`** | **`4.2%`** | `44.81 dB` | `0.999984` | `51.28` | `253` | `167` |
+| **`q=2` (32-Bit HQ, default)** | **`9500 ms`** | **`13.20x`** | **`7.6%`** | **`66.96 dB`** | **`1.000000`** | **`4.01`** | **`53`** | **`306`** |
 
-*(MP2 HQ reuses `synth->mp2.mix_q16` + `mp3_synth_filterbank_18_hq_ctx` + `mp3_zero_ammx` + inline `mulu.l` scale; a custom ASM triplet unpack loop was slightly slower than GCC `-O2` C (`10460 ms` vs `10040 ms`) and was discarded.)*
+*(MP2 HQ reuses `synth->mp2.mix_q16` + `mp3_synth_filterbank_18_hq_ctx` (`FB18_inline`) + `mp3_zero_ammx` + register-cached `MP2_READ` across all 4 frame sections + inline `mulu.l` scale; a custom ASM triplet unpack loop was slower than GCC `-O2` C (`10460 ms` vs `10040 ms`) and was discarded.)*
+
+### Round 1 & 2 PMU Kernel Gains (Bit-Exact `memcmp == 0`, A6000)
+- **`IMDCT36_spec` (`mp3_imdct_mac.s`):** specialized 6/12/18-tap `i_loop`s eliminating `dbra` + `c_skip` branch → `20696.60` → **`19014.05` cyc/gr** (**−8.1%**, `−1682.55` cyc/gr).
+- **`FB18_inline` (`mp3_dct32_mac.s`):** inlined `_mp3_synth_window_v32mac` inside `_mp3_filterbank_18_asm` (eliminating 18× `bsr`/`rts`/5-arg push/`movem.l`) → `37214.87` → **`36663.43` cyc/gr** (**−1.5%**, `−551.44` cyc/gr; benefits both MP3 & MP2).
+- **Iterative loop stop:** Round 2 & Round 3 confirmed `< 1%` remaining gain on MP3 HQ (`24060` → `23960 ms`).

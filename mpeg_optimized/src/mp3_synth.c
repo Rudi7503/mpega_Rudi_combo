@@ -655,7 +655,7 @@ static __attribute__((noinline)) void synth_granule_hq(MP3SynthState *st, int ch
     }
     st->ov_nonzero_mask[ch] = mask;
     {
-        const int32_t *const cos_ptrs[6] = {
+        static const int32_t *const cos_ptrs[6] = {
             &dct32_even_e_lo_q27[0][0],
             &dct32_even_e_hi_q27[0][0],
             &dct32_even_o_lo_q27[0][0],

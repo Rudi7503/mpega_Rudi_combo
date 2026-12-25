@@ -112,8 +112,27 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
     int offset = 4 + (hdr->error_protection == 0 ? 2 : 0);
     if (offset >= hdr->frame_size) return -1;
 
-    MP2BitReader br;
-    mp2_br_init(&br, frame_buf + offset, hdr->frame_size - offset);
+    const uint8_t *bptr = frame_buf + offset;
+    const uint8_t *const bend = frame_buf + hdr->frame_size;
+    uint32_t bbuf = 0;
+    int bbits = 0;
+
+#define MP2_READ(n_bits, out_var) do { \
+    int _n = (n_bits); \
+    if (bbits < _n) { \
+        uint32_t _w = 0; \
+        if (bptr + 2 <= bend) { \
+            _w = *(const uint16_t *)bptr; \
+            bptr += 2; \
+        } else if (bptr < bend) { \
+            _w = (uint32_t)*bptr++ << 8; \
+        } \
+        bbuf = (bbuf << 16) | _w; \
+        bbits += 16; \
+    } \
+    bbits -= _n; \
+    (out_var) = (bbuf >> bbits) & ((1U << _n) - 1U); \
+} while (0)
 
     int t_idx = mp2_select_table(hdr);
     const MP2AllocTable *tbl = &mp2_alloc_tables[t_idx];
@@ -132,11 +151,15 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
     for (int sb = 0; sb < bound; sb++) {
         int nbal = tbl->sb[sb].nbal;
         for (int ch = 0; ch < ch_num; ch++) {
-            bit_alloc[ch][sb] = (uint8_t)mp2_br_read(&br, nbal);
+            uint32_t _ba;
+            MP2_READ(nbal, _ba);
+            bit_alloc[ch][sb] = (uint8_t)_ba;
         }
     }
     for (int sb = bound; sb < sblimit; sb++) {
-        uint8_t ba = (uint8_t)mp2_br_read(&br, tbl->sb[sb].nbal);
+        uint32_t _ba;
+        MP2_READ(tbl->sb[sb].nbal, _ba);
+        uint8_t ba = (uint8_t)_ba;
         bit_alloc[0][sb] = ba;
         bit_alloc[1][sb] = ba;
     }
@@ -145,7 +168,9 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
     for (int sb = 0; sb < sblimit; sb++) {
         for (int ch = 0; ch < ch_num; ch++) {
             if (bit_alloc[ch][sb] != 0) {
-                scfsi[ch][sb] = (uint8_t)mp2_br_read(&br, 2);
+                uint32_t _sc;
+                MP2_READ(2, _sc);
+                scfsi[ch][sb] = (uint8_t)_sc;
             }
         }
     }
@@ -155,26 +180,26 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
         for (int ch = 0; ch < ch_num; ch++) {
             uint8_t ba = bit_alloc[ch][sb];
             if (ba != 0) {
-                uint8_t s0, s1, s2;
+                uint32_t s0, s1, s2;
                 switch (scfsi[ch][sb]) {
                     case 0:
-                        s0 = (uint8_t)mp2_br_read(&br, 6);
-                        s1 = (uint8_t)mp2_br_read(&br, 6);
-                        s2 = (uint8_t)mp2_br_read(&br, 6);
+                        MP2_READ(6, s0);
+                        MP2_READ(6, s1);
+                        MP2_READ(6, s2);
                         break;
                     case 1:
-                        s0 = (uint8_t)mp2_br_read(&br, 6);
+                        MP2_READ(6, s0);
                         s1 = s0;
-                        s2 = (uint8_t)mp2_br_read(&br, 6);
+                        MP2_READ(6, s2);
                         break;
                     case 2:
-                        s0 = (uint8_t)mp2_br_read(&br, 6);
+                        MP2_READ(6, s0);
                         s1 = s0;
                         s2 = s0;
                         break;
                     default: /* 3 */
-                        s0 = (uint8_t)mp2_br_read(&br, 6);
-                        s1 = (uint8_t)mp2_br_read(&br, 6);
+                        MP2_READ(6, s0);
+                        MP2_READ(6, s1);
                         s2 = s1;
                         break;
                 }
@@ -218,35 +243,43 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
     for (int gr = 0; gr < 3; gr++) {
         for (int t = 0; t < 4; t++) {
             int base_t = gr * 12 + t * 3;
+            int32_t *const q16_base = &synth->mp2.mix_q16[0][base_t][0];
+            int16_t *const q12_base = &synth->mp2.q12[0][base_t][0];
             for (const MP2Band *band = bands; band < bands + count; ++band) {
                 int sb = band->sb;
                 int center = band->center;
                 int nbits = band->bits;
                 int d0, d1, d2;
                 if (band->triplets) {
-                    const int8_t *codes = band->triplets[mp2_br_read(&br, nbits)];
+                    uint32_t code;
+                    MP2_READ(nbits, code);
+                    const int8_t *codes = band->triplets[code];
                     d0 = codes[0];
                     d1 = codes[1];
                     d2 = codes[2];
                 } else {
-                    d0 = (int)mp2_br_read(&br, nbits) - center;
-                    d1 = (int)mp2_br_read(&br, nbits) - center;
-                    d2 = (int)mp2_br_read(&br, nbits) - center;
+                    uint32_t u0, u1, u2;
+                    MP2_READ(nbits, u0);
+                    MP2_READ(nbits, u1);
+                    MP2_READ(nbits, u2);
+                    d0 = (int)u0 - center;
+                    d1 = (int)u1 - center;
+                    d2 = (int)u2 - center;
                 }
                 /* One destination is the common case. Keep Q16 for HQ /
                    downmix and separate scales for joint stereo. */
                 if (!band->shared) {
                     uint32_t scale = band->scale[0][gr];
                     if (downmix || hq) {
-                        int32_t (*dst)[32] = &synth->mp2.mix_q16[band->ch][base_t];
-                        dst[0][sb] = mp2_dequant(d0, scale);
-                        dst[1][sb] = mp2_dequant(d1, scale);
-                        dst[2][sb] = mp2_dequant(d2, scale);
+                        int32_t *dst = q16_base + (band->ch ? 1152 : 0) + sb;
+                        dst[0]  = mp2_dequant(d0, scale);
+                        dst[32] = mp2_dequant(d1, scale);
+                        dst[64] = mp2_dequant(d2, scale);
                     } else {
-                        int16_t (*dst)[32] = &synth->mp2.q12[band->ch][base_t];
-                        dst[0][sb] = (int16_t)(mp2_dequant(d0, scale) >> 4);
-                        dst[1][sb] = (int16_t)(mp2_dequant(d1, scale) >> 4);
-                        dst[2][sb] = (int16_t)(mp2_dequant(d2, scale) >> 4);
+                        int16_t *dst = q12_base + (band->ch ? 1152 : 0) + sb;
+                        dst[0]  = (int16_t)(mp2_dequant(d0, scale) >> 4);
+                        dst[32] = (int16_t)(mp2_dequant(d1, scale) >> 4);
+                        dst[64] = (int16_t)(mp2_dequant(d2, scale) >> 4);
                     }
                     continue;
                 }
@@ -257,20 +290,21 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
                     int32_t y = mp2_dequant(d1, scale);
                     int32_t z = mp2_dequant(d2, scale);
                     if (downmix || hq) {
-                        int32_t (*dst)[32] = &synth->mp2.mix_q16[out][base_t];
-                        dst[0][sb] = x;
-                        dst[1][sb] = y;
-                        dst[2][sb] = z;
+                        int32_t *dst = q16_base + (out ? 1152 : 0) + sb;
+                        dst[0]  = x;
+                        dst[32] = y;
+                        dst[64] = z;
                     } else {
-                        int16_t (*dst)[32] = &synth->mp2.q12[out][base_t];
-                        dst[0][sb] = (int16_t)(x >> 4);
-                        dst[1][sb] = (int16_t)(y >> 4);
-                        dst[2][sb] = (int16_t)(z >> 4);
+                        int16_t *dst = q12_base + (out ? 1152 : 0) + sb;
+                        dst[0]  = (int16_t)(x >> 4);
+                        dst[32] = (int16_t)(y >> 4);
+                        dst[64] = (int16_t)(z >> 4);
                     }
                 }
             }
         }
     }
+#undef MP2_READ
 
     /* Preserve Q16 until after averaging. Use a separate block so that
        converting the first channel cannot overwrite the second. */

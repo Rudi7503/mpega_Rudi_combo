@@ -322,7 +322,7 @@ _mp3_imdct36_all_asm:
         clr.l   (a0)+
         lea     128(a1),a1
         dbf     d2,.ia_fl_ev
-        bra.s   .ia_next_s
+        bra.w   .ia_next_s
 .ia_fl_odd:
         moveq   #8,d2
 .ia_fl_od:
@@ -334,7 +334,7 @@ _mp3_imdct36_all_asm:
         clr.l   (a0)+
         lea     256(a1),a1
         dbf     d2,.ia_fl_od
-        bra.s   .ia_next_s
+        bra.w   .ia_next_s
 
 .ia_active:
         moveq   #1,d2
@@ -355,74 +355,153 @@ _mp3_imdct36_all_asm:
         and.l   d0,d7           ; odd_s = s & 1
 
         moveq   #8,d4
-.ia_i_loop:
-        move.l  a1,d2
         move.l  24(sp),d0       ; k_cnt = 0 (6 Taps), 1 (12 Taps), 2 (18 Taps)
-.ia_k_loop:
-        ; 3x 68080 Fused 64-bit Quad-Load (d3:d1) + Dual-MAC (PMU-verified: -7.1% / -1597 cyc/gr!)
-        move.l  (a1)+,d3
-        move.l  (a1)+,d1
-        dc.w    $4C18,$3020
-        dc.w    $4C1A,$3031
-        dc.w    $4C18,$1020
-        dc.w    $4C1A,$1031
-        move.l  (a1)+,d3
-        move.l  (a1)+,d1
-        dc.w    $4C18,$3020
-        dc.w    $4C1A,$3031
-        dc.w    $4C18,$1020
-        dc.w    $4C1A,$1031
-        move.l  (a1)+,d3
-        move.l  (a1)+,d1
-        dc.w    $4C18,$3020
-        dc.w    $4C1A,$3031
-        dc.w    $4C18,$1020
-        dc.w    $4C1A,$1031
-        dbra.l  d0,.ia_k_loop
+        beq.w   .ia_go_6
+        cmpi.l  #1,d0
+        beq.w   .ia_go_12
 
-        move.l  28(sp),d0       ; c_skip (48, 24, oder 0)
-        beq.s   .ia_no_cskip
-        adda.l  d0,a0
-        adda.l  d0,a2
-.ia_no_cskip:
-
+        ; --- Specialized 18-tap i_loop (0 dbra, 0 c_skip; PMU-verified -8.1%!) ---
+.ia_i_18:
+        move.l  a1,d2
+        rept    9
+        move.l  (a1)+,d3
+        move.l  (a1)+,d1
+        dc.w    $4C18,$3020
+        dc.w    $4C1A,$3031
+        dc.w    $4C18,$1020
+        dc.w    $4C1A,$1031
+        endr
         dc.w    $4E7A,$081C
         dc.w    $4E7A,$181D
-
         move.l  -(a6),d3
         dc.w    $4C15,$0024
         dc.w    $4C03,$0C35
         dc.w    $4E7A,$081C
         dc.w    $4E7A,$381D
-
         add.l   (a3),d0
         add.l   -(a4),d3
-        movea.l d5,a1           ; Hoist ALU->EA before tst/btst/neg (0 bubble!)
+        movea.l d5,a1
         tst.l   d7
-        beq.s   .ia_no_neg
+        beq.s   .ia_nn18
         btst    #0,d4
-        beq.s   .ia_neg_hi
+        beq.s   .ia_nh18
         neg.l   d0
-        bra.s   .ia_no_neg
-.ia_neg_hi:
+        bra.s   .ia_nn18
+.ia_nh18:
         neg.l   d3
-.ia_no_neg:
+.ia_nn18:
         move.l  d0,(a1)
         addi.l  #128,d5
         movea.l d6,a1
         move.l  d3,(a1)
         subi.l  #128,d6
-
         dc.w    $4C2D,$1024,72
         dc.w    $4C2E,$1035,72
         dc.w    $4E7A,$081C
         dc.w    $4E7A,$181D
-        movea.l d2,a1           ; Hoist ALU->EA before stores/addq (0 bubble!)
+        movea.l d2,a1
         move.l  d0,(a3)+
         move.l  d1,(a4)
-
         addq.l  #4,a5
-        dbf     d4,.ia_i_loop
+        dbf     d4,.ia_i_18
+        bra.w   .ia_next_s
+
+        ; --- Specialized 12-tap i_loop ---
+.ia_go_12:
+.ia_i_12:
+        move.l  a1,d2
+        rept    6
+        move.l  (a1)+,d3
+        move.l  (a1)+,d1
+        dc.w    $4C18,$3020
+        dc.w    $4C1A,$3031
+        dc.w    $4C18,$1020
+        dc.w    $4C1A,$1031
+        endr
+        adda.w  #24,a0
+        adda.w  #24,a2
+        dc.w    $4E7A,$081C
+        dc.w    $4E7A,$181D
+        move.l  -(a6),d3
+        dc.w    $4C15,$0024
+        dc.w    $4C03,$0C35
+        dc.w    $4E7A,$081C
+        dc.w    $4E7A,$381D
+        add.l   (a3),d0
+        add.l   -(a4),d3
+        movea.l d5,a1
+        tst.l   d7
+        beq.s   .ia_nn12
+        btst    #0,d4
+        beq.s   .ia_nh12
+        neg.l   d0
+        bra.s   .ia_nn12
+.ia_nh12:
+        neg.l   d3
+.ia_nn12:
+        move.l  d0,(a1)
+        addi.l  #128,d5
+        movea.l d6,a1
+        move.l  d3,(a1)
+        subi.l  #128,d6
+        dc.w    $4C2D,$1024,72
+        dc.w    $4C2E,$1035,72
+        dc.w    $4E7A,$081C
+        dc.w    $4E7A,$181D
+        movea.l d2,a1
+        move.l  d0,(a3)+
+        move.l  d1,(a4)
+        addq.l  #4,a5
+        dbf     d4,.ia_i_12
+        bra.w   .ia_next_s
+
+        ; --- Specialized 6-tap i_loop ---
+.ia_go_6:
+.ia_i_6:
+        move.l  a1,d2
+        rept    3
+        move.l  (a1)+,d3
+        move.l  (a1)+,d1
+        dc.w    $4C18,$3020
+        dc.w    $4C1A,$3031
+        dc.w    $4C18,$1020
+        dc.w    $4C1A,$1031
+        endr
+        adda.w  #48,a0
+        adda.w  #48,a2
+        dc.w    $4E7A,$081C
+        dc.w    $4E7A,$181D
+        move.l  -(a6),d3
+        dc.w    $4C15,$0024
+        dc.w    $4C03,$0C35
+        dc.w    $4E7A,$081C
+        dc.w    $4E7A,$381D
+        add.l   (a3),d0
+        add.l   -(a4),d3
+        movea.l d5,a1
+        tst.l   d7
+        beq.s   .ia_nn6
+        btst    #0,d4
+        beq.s   .ia_nh6
+        neg.l   d0
+        bra.s   .ia_nn6
+.ia_nh6:
+        neg.l   d3
+.ia_nn6:
+        move.l  d0,(a1)
+        addi.l  #128,d5
+        movea.l d6,a1
+        move.l  d3,(a1)
+        subi.l  #128,d6
+        dc.w    $4C2D,$1024,72
+        dc.w    $4C2E,$1035,72
+        dc.w    $4E7A,$081C
+        dc.w    $4E7A,$181D
+        movea.l d2,a1
+        move.l  d0,(a3)+
+        move.l  d1,(a4)
+        addq.l  #4,a5
+        dbf     d4,.ia_i_6
 
 .ia_next_s:
         addq.l  #1,0(sp)

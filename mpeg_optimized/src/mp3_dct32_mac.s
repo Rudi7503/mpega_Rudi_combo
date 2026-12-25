@@ -518,79 +518,22 @@ _mp3_filterbank_18_asm:
             addq.l  #8,d4
             dbra.l  d5,.fb_odd
 
-            ; Call int32_t V_delay Dual-MAC window (ZERO swap/clr.w!)
-            move.l  212(sp),-(sp)       ; stride_bytes
-            move.l  204(sp),-(sp)       ; pcm_dst (+4)
-            move.l  292(sp),-(sp)       ; d_mac (+8)
-            move.l  204(sp),d3          ; vp (+12)
-            lsl.l   #2,d3               ; vp_bytes = vp * 4
-            move.l  d3,-(sp)
-            move.l  292(sp),-(sp)       ; V_base (+16)
-            bsr.w   _mp3_synth_window_v32mac
-            lea     20(sp),sp
-            move.l  208(sp),d0
-            add.l   d0,200(sp)
-            addi.l  #128,196(sp)
-
-.fb_next_t:
-            ; --- 5. Loop 18 times (in_ptr & pcm_dst wurden bereits vor .fb_out_mono aktualisiert) ---
-            subq.l  #1,204(sp)
-            bge.w   .fb18_loop
-
-            movea.l 280(sp),a0
-            move.l  192(sp),(a0)        ; *v_pos_ptr = vp
-
-            adda.w  #224,sp
-            movem.l (sp)+,d2-d7/a2-a6
-            rts
-            
-
-; =============================================================================
-; _mp3_synth_window_v32mac
-; Double-mirrored 8 KB/ch Ringbuffer (V_delay32[2][2048]) + Dual-Pointer (a3/a4)
-; 68080 Quad-Load Fused Dual-MAC + Setup-Interleaving + FUS-001 1-Branch Clamp
-;
-; REAL GEMESSENE Apollo 68080 PMU-Fakten auf A6000 (Core 12900, Forbid/Disable):
-;   - IEP3 (Pipe 3 / Cesar, $000C) meldet hier durchgehend 0.00.
-;   - Quad-Load (move.l (a3)+,d3; move.l (a3)+,d4):
-;       CCC=0.99, IEP1=2.03, IEP2=0.00 -> echtes FUSING in 1 Takt auf Pipe 1!
-;   - MACL laeuft auf Pipe 1 UND Pipe 2 (2x MACL in 1 Takt: CCC=0.99,
-;     IEP1=1.01, IEP2=1.01); QLOAD + unabhaengiges reg-reg MACL schafft
-;     IPC=3.07 (CCC=0.99, IEP1=2.03, IEP2=1.01)!
-;   - adda.w #504,a3/a4 kostet exakt 0.00 Takte (IEP2=+0.88 = 14/16 komplett frei).
-;   - MOVEC ACC0; MOVEC ACC1 seriell = 1.99 Takte (movea dazwischen war +1.0 Takt
-;     schlechter: 2.99 Takte!). Deshalb movea.l/lea NACH MOVEC.
-;   - asr.l d2,d0 || asr.l d2,d1 (Register-Shift >>10) = 1.00 Takt (-1.0 vs #8+#2).
-;   - FUS-001 1-Branch Clamp = 3.99 Takte vs 7.98 Takte beim 4-Branch Clamp (-4.0!).
-;
-; Gemessener Gesamtkernel (32 Samples, 500 Calls, vertauschte Reihenfolge):
-;   - Vorher (fe7b8ff): CCC=1172.31 | IEP1=1416.04 | IEP2=404.01 | IPC=1.55
-;   - Neu (K_NEW_FIX):  CCC=1048.06 | IEP1=1309.05 | IEP2=374.00 | IPC=1.61 (-10.6%)
-;   - SWP-Mem-Variante: CCC=1064.51 (1 Takt/Paar langsamer wegen Preload+Drain).
-; =============================================================================
-_mp3_synth_window_v32mac:
-            movem.l d2-d7/a2-a6,-(sp)
-            ; 11 regs (44B) + 4B ret = 48(sp)
-            movea.l 48(sp),a6           ; V_base (8192B mirrored int32_t ringbuffer)
-            adda.l  52(sp),a6           ; a6 = &V_base[vp] (zero wrap!)
-            movea.l 56(sp),a0           ; d_mac base
-            movea.l 60(sp),a1           ; pcm_dst (a4 freed for odd V pointer!)
-            move.l  64(sp),d7           ; stride_bytes
-
-            dc.w    $4E7A,$081C         ; Pipe 1: clear ACC0
-            dc.w    $4E7A,$081D         ; Pipe 1: clear ACC1
-            moveq   #10,d2              ; shift count >>10 (saves 1 cycle/pair vs #8+#2)
+            ; Inline int32_t V_delay Dual-MAC window (0 bsr/rts, 0 movem overhead!)
+            movea.l 216(sp),a6          ; &V_base[vp] (zero wrap!)
+            movea.l 284(sp),a0          ; d_mac base
+            movea.l 200(sp),a1          ; pcm_dst
+            move.l  212(sp),d7          ; stride_bytes
+            moveq   #10,d2              ; shift count >>10
             move.l  #32768,d5           ; unsigned range-check offset
             movea.l #$0000FFFF,a5       ; max unsigned 16-bit value
             moveq   #15,d6              ; 16 pairs = 32 output samples
 
-            ; Initial pair-0 setup (outside loop; subsequent pairs overlap Tap 14 & 15)
+            ; Initial pair-0 setup (subsequent pairs overlap Tap 14 & 15)
             movea.l a6,a3               ; a3 = &V[vp + 0]       (even taps 0,2,...,14)
             lea     384(a6),a4          ; a4 = &V[vp + 96]      (odd  taps 1,3,...,15)
             addq.l  #8,a6               ; a6 = &V[vp + 2]       (next pair base)
             lea     64(a0),a2           ; a2 = d_mac_odd[0][0]
 
-            ; Hoist stride == 2 fastpath check out of the 16-pair loop
             cmpi.l  #2,d7
             bne.w   .wf_strided_pair
 
@@ -722,6 +665,17 @@ _mp3_synth_window_v32mac:
             move.w  d1,(a1)+            ; Pipe 2 (Write-Combine)
             lea     64(a2),a2           ; Pipe 2 (next d_mac_odd)
             dbf     d6,.wf_pair         ; BTC/Branch-Unit
+.fb_win_done:
+            move.l  208(sp),d0
+            add.l   d0,200(sp)
+            addi.l  #128,196(sp)
+            subq.l  #1,204(sp)
+            bge.w   .fb18_loop
+
+            movea.l 280(sp),a0
+            move.l  192(sp),(a0)        ; *v_pos_ptr = vp
+
+            adda.w  #224,sp
             movem.l (sp)+,d2-d7/a2-a6
             rts
 
@@ -852,6 +806,5 @@ _mp3_synth_window_v32mac:
             move.w  d1,(a1)
             adda.l  d7,a1
             dbf     d6,.wf_strided_pair
-            movem.l (sp)+,d2-d7/a2-a6
-            rts
+            bra.w   .fb_win_done
             end

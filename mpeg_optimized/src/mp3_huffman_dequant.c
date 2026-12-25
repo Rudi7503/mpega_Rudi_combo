@@ -1,6 +1,9 @@
 #include "mp3_def.h"
 #include "mp3_huffman_tables.h"
 #include <string.h>
+#ifdef __AMIGA__
+extern void mp3_zero_ammx(void *dst, int count_32b_blocks);
+#endif
 #ifdef MPEGA_LIBRARY_BUILD
 static float lib_pow43_f(int abs_v)
 {
@@ -273,7 +276,7 @@ int dequantize_samples_q18(const int32_t is[576], int32_t xr_q18[576], const Gra
     } else {
         const int *sf_s_table = sfBandIndex_s[sr_idx];
 #ifdef __AMIGA__
-        mp3_zero_lwords_asm(xr_q18, 576);
+        mp3_zero_ammx(xr_q18, 72); /* 72 * 32B = 2304B (576 longs) */
 #else
         memset(xr_q18, 0, 576 * sizeof(int32_t));
 #endif
@@ -314,8 +317,12 @@ int dequantize_samples_q18(const int32_t is[576], int32_t xr_q18[576], const Gra
                 int32_t pilota = p1[-i];
                 int32_t pilotb = p2[i];
                 if ((pilota | pilotb) == 0) continue;
-                p1[-i] = mul_q31_aa(pilota, cs_q31[i]) - mul_q31_aa(pilotb, ca_q31[i]);
-                p2[i]  = mul_q31_aa(pilotb, cs_q31[i]) + mul_q31_aa(pilota, ca_q31[i]);
+                int32_t t0 = (int32_t)(((int64_t)pilota * cs_q31[i]) >> 31);
+                int32_t t1 = (int32_t)(((int64_t)pilotb * ca_q31[i]) >> 31);
+                int32_t t2 = (int32_t)(((int64_t)pilotb * cs_q31[i]) >> 31);
+                int32_t t3 = (int32_t)(((int64_t)pilota * ca_q31[i]) >> 31);
+                p1[-i] = t0 - t1;
+                p2[i]  = t2 + t3;
             }
         }
 #endif
