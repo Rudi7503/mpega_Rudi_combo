@@ -586,8 +586,8 @@ void mp3_synth_init_tables_public(void) {
 extern void mp3_zero_ammx(void *dst, int count_32b_blocks);
 static __attribute__((noinline)) void synth_granule_hq(MP3SynthState *st, int ch, const int32_t in_q18[32][18],
                                                         int16_t *pcm_ch_out, int block_type, int mixed_block_flag, int nz_end) {
-    int32_t time_samples_q16[18][32];
-    memset(time_samples_q16, 0, sizeof(time_samples_q16));
+    int32_t time_samples_q16[18][32] __attribute__((aligned(8)));
+    mp3_zero_ammx(time_samples_q16, 72); /* 72 * 32B = 2304B via AMMX */
     int bt_norm = (block_type >= 0 && block_type <= 3) ? block_type : 0;
     uint32_t mask = st->ov_nonzero_mask[ch];
     int s_limit = (nz_end + 17) / 18 + 1;
@@ -768,6 +768,22 @@ void mp3_synth_filterbank_18_ctx(MP3SynthState *st, int ch, int16_t samples_q12[
         init_synthesis_tables();
     }
     mp3_filterbank_18_ammx(samples_q12, st->V_delay[ch], &st->V_pos[ch], window_ammx, pcm_ch_out, 1, dct32_ammx_q15);
+}
+
+void mp3_synth_filterbank_18_hq_ctx(MP3SynthState *st, int ch, const int32_t samples_q16[18][32],
+                                    int16_t *pcm_ch_out) {
+    if (!tables_initialized) {
+        init_synthesis_tables();
+    }
+    const int32_t *const cos_ptrs[6] = {
+        &dct32_even_e_lo_q27[0][0],
+        &dct32_even_e_hi_q27[0][0],
+        &dct32_even_o_lo_q27[0][0],
+        &dct32_even_o_hi_q27[0][0],
+        &dct32_odd_lo_q27[0][0],
+        &dct32_odd_hi_q27[0][0]
+    };
+    mp3_filterbank_18_asm(samples_q16, (int16_t *)st->V_delay32[ch], &st->V_pos[ch], (const int16_t *)D_mac, pcm_ch_out, 1, cos_ptrs);
 }
 #endif
 

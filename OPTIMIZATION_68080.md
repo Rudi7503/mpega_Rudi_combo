@@ -86,6 +86,27 @@ All variants verified on `SWOS_united_Titlesong.mp3` (7697 frames / 201.064 s) v
 | + Window `K_NEW_FIX` (`3f0d25b`) | `26140 ms` | `7.69x` | `13.0%` | `64.50 dB` | `5.31` | `65` | `184` |
 | **+ `DCT32_OPT` + `IMDCT36_OPT` (Current)** | **`25060 ms`** | **`8.02x`** | **`12.5%`** | **`64.50 dB`** | **`5.31`** | **`65`** | **`184`** |
 
-- **Total HQ speedup:** `43800 ms` → **`25060 ms`** (**`1.75×` faster**, **−42.8%** runtime) at full **`64.50 dB` SNR** (`corr=1.000000`, `>18 kHz: +1.12 dB`).
+- **Total HQ speedup:** `43800 ms` → **`25060 ms`–`25100 ms`** (**`1.75×` faster**, **−42.8%** runtime) at full **`64.50 dB` SNR** (`corr=1.000000`, `>18 kHz: +1.12 dB`).
 - For comparison, Aminet `mpega080.lha` v2.6.3 reports `14.3%` CPU (rounded) / `15.7%` CPU (dithered) on Vampire V4 99 MHz.
-- **Fast AMMX mode (`q=0/1`)** remains unchanged at **`16260 ms` (`12.37x`, `8.1%` CPU, `43.71 dB` SNR)**.
+- **Fast AMMX mode (`q=0/1`)** runs at **`16260–16540 ms` (`12.16x–12.37x`, `8.1–8.2%` CPU, `43.71 dB` SNR)**.
+
+---
+
+## 4. MP3 HQ Stage Profile (`CCC` on A6000, 1500 Frames) & MP2 32-Bit HQ Upgrade
+
+### MP3 HQ (`q=2`) Per-Stage Breakdown (`496.2M` cycles across 1500 frames)
+- `synth_hq` (`IMDCT36 + DCT32 + Window`): **`74.8%`** (`371.0M` cycles)
+- `dequant + antialias`: **`12.6%`** (`62.4M` cycles)
+- `huffman`: **`8.7%`** (`43.0M` cycles)
+- `ms_stereo`: **`3.0%`** (`14.7M` cycles)
+- `parse + reservoir`: **`1.0%`** (`5.2M` cycles)
+- **Negative control (`vasm` scaled-index):** replacing `lsl.l #2,d0; (a2,d0.l)` / `add.l d0,d0; (a3,d0.l)` with `(a2,d0.l*4)` / `(a3,d0.l*2)` in `mp3_dequant_asm.s` / `mp3_huffman_asm.s` broke decoding (`-5.7 dB`) and slowed execution (`26980 ms`); reverted. `mp3_zero_ammx(time_samples_q16, 72)` in `synth_granule_hq` is clean (`64.50 dB`, `25100 ms`).
+
+### MP2 (`SWOS_192.mp2`, 4800 Frames / 125.388 s, 44.1 kHz, 192 kbps) vs. `libmpg123 1.32.5`
+
+| Mode | Time (4800 F) | Speed | CPU | SNR | `corr` | `rms_diff` | `max_diff` | Clips |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| **`q=1` (Fast AMMX, `layer_1_2`)** | `5560 ms` | `22.55x` | `4.4%` | `44.81 dB` | `0.999984` | `51.28` | `253` | `167` |
+| **`q=2` (32-Bit HQ, default)** | **`10040 ms`** | **`12.49x`** | **`8.0%`** | **`66.96 dB`** | **`1.000000`** | **`4.01`** | **`53`** | **`306`** |
+
+*(MP2 HQ reuses `synth->mp2.mix_q16` + `mp3_synth_filterbank_18_hq_ctx` + `mp3_zero_ammx` + inline `mulu.l` scale; a custom ASM triplet unpack loop was slightly slower than GCC `-O2` C (`10460 ms` vs `10040 ms`) and was discarded.)*

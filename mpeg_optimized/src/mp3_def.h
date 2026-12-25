@@ -117,6 +117,8 @@ void mp3_synthesize_granule_bt_q18_ctx(MP3SynthState *st, int ch, const int32_t 
                                        int16_t *pcm_ch_out, int block_type, int mixed_block_flag, int nz_end);
 void mp3_synth_filterbank_18_ctx(MP3SynthState *st, int ch, int16_t samples_q12[18][32],
                                  int16_t *pcm_ch_out);
+void mp3_synth_filterbank_18_hq_ctx(MP3SynthState *st, int ch, const int32_t samples_q16[18][32],
+                                    int16_t *pcm_ch_out);
 
 /* Layer II (MP2) decoder */
 void mp2_init_triplets(void);

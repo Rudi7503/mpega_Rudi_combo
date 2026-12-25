@@ -380,12 +380,18 @@ MPEGA_STREAM *LIB_MPEGA_open(REG(a6, struct PrivateBase *pb), REG(a0, char *stre
     ist->pub.dec_channels  = (ist->force_mono || hdr.channels == 1) ? 1 : 2;
     {
         WORD req_q = 2;
-        if (ctrl && hdr.layer == 3) {
-            req_q = (ist->pub.dec_channels == 1)
-                ? ctrl->layer_3.mono.quality
-                : ctrl->layer_3.stereo.quality;
+        if (ctrl) {
+            if (hdr.layer == 2) {
+                req_q = (ist->pub.dec_channels == 1)
+                    ? ctrl->layer_1_2.mono.quality
+                    : ctrl->layer_1_2.stereo.quality;
+            } else if (hdr.layer == 3) {
+                req_q = (ist->pub.dec_channels == 1)
+                    ? ctrl->layer_3.mono.quality
+                    : ctrl->layer_3.stereo.quality;
+            }
         }
-        if (req_q <= 1 && hdr.layer == 3) {
+        if (req_q <= 1 && (hdr.layer == 2 || hdr.layer == 3)) {
             ist->synth.fast_ammx = 1;
             ist->pub.dec_quality = (req_q < 0) ? 0 : req_q;
         } else {

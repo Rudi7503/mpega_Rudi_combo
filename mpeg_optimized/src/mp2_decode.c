@@ -2,6 +2,19 @@
 #include "mp2_tables.h"
 #include <string.h>
 
+#ifdef __AMIGA__
+extern void mp3_zero_ammx(void *dst, int count_32b_blocks);
+static inline uint32_t mulu64_shr16(uint32_t a, uint32_t b) {
+    uint32_t hi, lo = b;
+    __asm__("mulu.l %2,%0:%1" : "=d"(hi), "+d"(lo) : "d"(a));
+    return (hi << 16) | (lo >> 16);
+}
+#else
+static inline uint32_t mulu64_shr16(uint32_t a, uint32_t b) {
+    return (uint32_t)(((uint64_t)a * (uint64_t)b) >> 16);
+}
+#endif
+
 /* Initialize once at library load, before exposing the decoder to clients.
    Include unused codewords so every bit pattern has the original mapping. */
 static int8_t triplets[32 + 128 + 1024][4];
@@ -56,7 +69,11 @@ static inline uint32_t mp2_br_read(MP2BitReader *br, int n) {
     if (br->bits < n) {
         uint32_t word = 0;
         if (br->end - br->ptr >= 2) {
+#ifdef __AMIGA__
+            word = *(const uint16_t *)br->ptr;
+#else
             word = ((uint32_t)br->ptr[0] << 8) | br->ptr[1];
+#endif
             br->ptr += 2;
         } else if (br->ptr < br->end) {
             word = (uint32_t)*br->ptr++ << 8;
@@ -176,19 +193,27 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
                    needs slot 1 for the right channel. */
                 uint32_t *scale = bands[count - 1].scale[shared ? ch : 0];
                 uint32_t inv_n = mp2_inv_n_q30[q];
-                scale[0] = (uint32_t)(((uint64_t)mp2_sf_q16[s0] * inv_n) >> 16);
-                scale[1] = (uint32_t)(((uint64_t)mp2_sf_q16[s1] * inv_n) >> 16);
-                scale[2] = (uint32_t)(((uint64_t)mp2_sf_q16[s2] * inv_n) >> 16);
+                scale[0] = mulu64_shr16(mp2_sf_q16[s0], inv_n);
+                scale[1] = mulu64_shr16(mp2_sf_q16[s1], inv_n);
+                scale[2] = mulu64_shr16(mp2_sf_q16[s2], inv_n);
             }
         }
     }
 
     /* 4. Unpack & dequantize 36 subband samples per subband (3 groups * 4 triplets) */
     const int downmix = force_mono && ch_num == 2;
-    if (downmix)
-        memset(synth->mp2.mix_q16, 0, sizeof(synth->mp2.mix_q16));
+    const int hq = !synth->fast_ammx;
+#ifdef __AMIGA__
+    if (downmix || hq)
+        mp3_zero_ammx(synth->mp2.mix_q16, ch_num * 144);
     else
-        memset(synth->mp2.q12, 0, ch_num * sizeof(synth->mp2.q12[0]));
+        mp3_zero_ammx(synth->mp2.q12, ch_num * 72);
+#else
+    if (downmix || hq)
+        memset(synth->mp2.mix_q16, 0, (size_t)ch_num * sizeof(synth->mp2.mix_q16[0]));
+    else
+        memset(synth->mp2.q12, 0, (size_t)ch_num * sizeof(synth->mp2.q12[0]));
+#endif
 
     for (int gr = 0; gr < 3; gr++) {
         for (int t = 0; t < 4; t++) {
@@ -208,14 +233,21 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
                     d1 = (int)mp2_br_read(&br, nbits) - center;
                     d2 = (int)mp2_br_read(&br, nbits) - center;
                 }
-                /* One destination is the common case. Keep Q16 for
+                /* One destination is the common case. Keep Q16 for HQ /
                    downmix and separate scales for joint stereo. */
-                if (!downmix && !band->shared) {
-                    int16_t (*dst)[32] = &synth->mp2.q12[band->ch][base_t];
+                if (!band->shared) {
                     uint32_t scale = band->scale[0][gr];
-                    dst[0][sb] = (int16_t)(mp2_dequant(d0, scale) >> 4);
-                    dst[1][sb] = (int16_t)(mp2_dequant(d1, scale) >> 4);
-                    dst[2][sb] = (int16_t)(mp2_dequant(d2, scale) >> 4);
+                    if (downmix || hq) {
+                        int32_t (*dst)[32] = &synth->mp2.mix_q16[band->ch][base_t];
+                        dst[0][sb] = mp2_dequant(d0, scale);
+                        dst[1][sb] = mp2_dequant(d1, scale);
+                        dst[2][sb] = mp2_dequant(d2, scale);
+                    } else {
+                        int16_t (*dst)[32] = &synth->mp2.q12[band->ch][base_t];
+                        dst[0][sb] = (int16_t)(mp2_dequant(d0, scale) >> 4);
+                        dst[1][sb] = (int16_t)(mp2_dequant(d1, scale) >> 4);
+                        dst[2][sb] = (int16_t)(mp2_dequant(d2, scale) >> 4);
+                    }
                     continue;
                 }
                 for (int slot = 0; slot <= band->shared; ++slot) {
@@ -224,7 +256,7 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
                     int32_t x = mp2_dequant(d0, scale);
                     int32_t y = mp2_dequant(d1, scale);
                     int32_t z = mp2_dequant(d2, scale);
-                    if (downmix) {
+                    if (downmix || hq) {
                         int32_t (*dst)[32] = &synth->mp2.mix_q16[out][base_t];
                         dst[0][sb] = x;
                         dst[1][sb] = y;
@@ -243,23 +275,41 @@ int mp2_decode_frame(const uint8_t *frame_buf, const MP3Header *hdr,
     /* Preserve Q16 until after averaging. Use a separate block so that
        converting the first channel cannot overwrite the second. */
     if (downmix) {
-        int16_t mixed[18][32];
-        for (int start = 0; start < 36; start += 18) {
-            for (int t = 0; t < 18; ++t) {
-                for (int sb = 0; sb < 32; ++sb) {
-                    int32_t left = synth->mp2.mix_q16[0][start + t][sb];
-                    int32_t right = synth->mp2.mix_q16[1][start + t][sb];
-                    mixed[t][sb] = (int16_t)((left + right) >> 5);
+        if (hq) {
+            for (int start = 0; start < 36; start += 18) {
+                for (int t = 0; t < 18; ++t) {
+                    for (int sb = 0; sb < 32; ++sb) {
+                        synth->mp2.mix_q16[0][start + t][sb] =
+                            (synth->mp2.mix_q16[0][start + t][sb] +
+                             synth->mp2.mix_q16[1][start + t][sb]) >> 1;
+                    }
                 }
+                mp3_synth_filterbank_18_hq_ctx(synth, 0, &synth->mp2.mix_q16[0][start], pcm_l + 32 * start);
             }
-            mp3_synth_filterbank_18_ctx(synth, 0, mixed, pcm_l + 32 * start);
+        } else {
+            int16_t mixed[18][32];
+            for (int start = 0; start < 36; start += 18) {
+                for (int t = 0; t < 18; ++t) {
+                    for (int sb = 0; sb < 32; ++sb) {
+                        int32_t left = synth->mp2.mix_q16[0][start + t][sb];
+                        int32_t right = synth->mp2.mix_q16[1][start + t][sb];
+                        mixed[t][sb] = (int16_t)((left + right) >> 5);
+                    }
+                }
+                mp3_synth_filterbank_18_ctx(synth, 0, mixed, pcm_l + 32 * start);
+            }
         }
     } else {
         for (int ch = 0; ch < ch_num; ++ch) {
             int16_t *pcm = ch ? pcm_r : pcm_l;
             if (!pcm) continue;
-            mp3_synth_filterbank_18_ctx(synth, ch, synth->mp2.q12[ch], pcm);
-            mp3_synth_filterbank_18_ctx(synth, ch, &synth->mp2.q12[ch][18], pcm + 576);
+            if (hq) {
+                mp3_synth_filterbank_18_hq_ctx(synth, ch, synth->mp2.mix_q16[ch], pcm);
+                mp3_synth_filterbank_18_hq_ctx(synth, ch, &synth->mp2.mix_q16[ch][18], pcm + 576);
+            } else {
+                mp3_synth_filterbank_18_ctx(synth, ch, synth->mp2.q12[ch], pcm);
+                mp3_synth_filterbank_18_ctx(synth, ch, &synth->mp2.q12[ch][18], pcm + 576);
+            }
         }
     }
     return 1152;
